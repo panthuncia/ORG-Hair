@@ -11,10 +11,12 @@
 // own joints and weights. Without a slot only the entity's model matrix applies. Skeleton LOD remaps (procedural wind's
 // transient palettes) are not followed.
 //
-// Include after include/structs.hlsli and hairStructs.hlsli. The bone palettes and the skinning instance rows are bound
-// by name, as in the renderer's shaders: the pass declares them.
+// Include after hairStructs.hlsli. The entities' rows, the skinning instance rows and the bone palettes are the host's,
+// read through the hair.scene.v1 interface: the pass declares what the host's implementation lists.
 
-// As skinningCommon.hlsli reads Builtin::SkeletonResources::BoneTransforms.
+#include "HairShaders/interfaces/hairScene.v1.hlsli"
+
+// A bone palette entry (OrgBoneMatrix).
 typedef row_major float4x4 HairRootSkinMatrix;
 
 static const float4x4 HairRootIdentity = float4x4(
@@ -31,17 +33,13 @@ void HairLoadRootSkin(HairInstanceGPU instance, HairRootBinding binding, out flo
     {
         return;
     }
-    StructuredBuffer<SkinningInstanceGPUInfo> infos =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::SkinningInstanceInfo)];
-    StructuredBuffer<HairRootSkinMatrix> bones =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::BoneTransforms)];
-    const SkinningInstanceGPUInfo info = infos[instance.skinningInstanceSlot];
+    const OrgSkinningInstanceInfo info = HairLoadSkinningInstance(instance.skinningInstanceSlot);
     if (instance.attachBone != HAIR_INVALID_INDEX)
     {
         if (instance.attachBone < info.boneCount)
         {
-            current = bones[info.transformOffsetMatrices + instance.attachBone];
-            previous = bones[info.previousTransformOffsetMatrices + instance.attachBone];
+            current = HairLoadBoneMatrix(info.transformOffsetMatrices + instance.attachBone);
+            previous = HairLoadBoneMatrix(info.previousTransformOffsetMatrices + instance.attachBone);
         }
         return;
     }
@@ -54,8 +52,8 @@ void HairLoadRootSkin(HairInstanceGPU instance, HairRootBinding binding, out flo
         const uint joint = binding.joints[i];
         if (weight > 0.0f && joint < info.boneCount)
         {
-            currentSum += weight * bones[info.transformOffsetMatrices + joint];
-            previousSum += weight * bones[info.previousTransformOffsetMatrices + joint];
+            currentSum += weight * HairLoadBoneMatrix(info.transformOffsetMatrices + joint);
+            previousSum += weight * HairLoadBoneMatrix(info.previousTransformOffsetMatrices + joint);
             weightSum += weight;
         }
     }
@@ -82,14 +80,14 @@ HairRootFrame HairMakeRootFrame(HairRootBinding binding, float4x4 skin, float4x4
 // HairSimSettings::followPublication (the simulate and guide-level passes): the solver's previous root frame is the
 // model matrix the frame before bound (the Hair.SimPrevious row the CPU wrote), not the renderer's previous model,
 // which is the scene update's before and is not what the frame before drew when a frame repeated or skipped a version.
-// A row whose [3][3] is 0 keeps the renderer's. (A struct with a row_major member, as PerObjectBuffer has: a bare
-// row_major matrix as the buffer's element is read transposed.)
+// A row whose [3][3] is 0 keeps the renderer's. (A struct with a row_major member, as the host's per-object rows have: a
+// bare row_major matrix as the buffer's element is read transposed.)
 struct HairSimPreviousRow
 {
     row_major float4x4 model;
 };
 
-PerObjectBuffer HairSimPreviousModel(PerObjectBuffer object, HairSimPreviousRow previous)
+OrgInstanceTransform HairSimPreviousModel(OrgInstanceTransform object, HairSimPreviousRow previous)
 {
     if (previous.model[3][3] != 0.0f)
     {
@@ -99,7 +97,7 @@ PerObjectBuffer HairSimPreviousModel(PerObjectBuffer object, HairSimPreviousRow 
 }
 
 // A root's frame this frame and under the previous frame's matrices (the previous bone palette and model matrix).
-HairRootFramePair HairMakeRootFramePair(HairInstanceGPU instance, HairRootBinding binding, PerObjectBuffer object, uint frameNumber)
+HairRootFramePair HairMakeRootFramePair(HairInstanceGPU instance, HairRootBinding binding, OrgInstanceTransform object, uint frameNumber)
 {
     float4x4 skin;
     float4x4 previousSkin;

@@ -1,20 +1,22 @@
-// Resolves the hair visibility target into the renderer's surface data, so the passes after material evaluation treat a
-// hair pixel as an ordinary opaque surface: the canonical surface targets and record that deferred shading reads, the
-// depth targets, and a motion vector from the strand pool's current and previous positions. The rasterizer already
-// rejected hair behind the opaque surface, so every pixel that holds a key is resolved.
+// Resolves the hair visibility target into the host's surface data (hair.surface.write.v1), so the host's passes after
+// material evaluation treat a hair pixel as an ordinary opaque surface: in BasicRenderer the canonical surface targets
+// and record that deferred shading reads, the depth targets, and a motion vector from the strand pool's current and
+// previous positions. The rasterizer already rejected hair behind the opaque surface, so every pixel that holds a key is
+// resolved.
 //
-// HairProbeCS (hair.probe) copies what the frame's targets hold at hair pixels into a buffer for the CPU to check.
+// HairProbeCS (hair.probe) copies what the frame's targets hold at hair pixels into a buffer for the CPU to check
+// (hair.surface.read.v1).
 
 #include "HairShaders/hairCommon.hlsli"
+#include "HairShaders/interfaces/hairSurfaceWrite.v1.hlsli"
+#include "HairShaders/interfaces/hairSurfaceRead.v1.hlsli"
 
-// HairResolvePass::Record and HairProbePass::Record. The camera and the canonical surface targets are bound by name.
+// HairResolvePass::Record and HairProbePass::Record. The camera and the host's surface data are the interfaces'.
+// Root constants 4 to 6 are not read: the depth targets are the surface interfaces' too.
 #define HAIR_VISIBILITY UintRootConstant0        // Texture2D<uint64_t>
 #define HAIR_VISIBLE_CLUSTERS UintRootConstant1  // StructuredBuffer<HairVisibleCluster>
 #define HAIR_INSTANCES UintRootConstant2         // StructuredBuffer<HairInstanceGPU>
 #define HAIR_POOL_VERTICES UintRootConstant3     // StructuredBuffer<HairPoolVertex>
-#define HAIR_LINEAR_DEPTH UintRootConstant4      // Texture2D<float>, mip 0: RW in the resolve
-#define HAIR_PROJECTED_DEPTH UintRootConstant5   // Texture2D<float>: RW in the resolve
-#define HAIR_DEVICE_DEPTH UintRootConstant6      // Texture2D<float>: RW in the resolve
 #define HAIR_VISIBILITY_WIDTH UintRootConstant7
 #define HAIR_VISIBILITY_HEIGHT UintRootConstant8
 #define HAIR_COUNTERS UintRootConstant9          // RWStructuredBuffer<uint> (resolve only)
@@ -28,10 +30,10 @@
 // The placeholder material: a rough dielectric with the groom's base colour. The hair BSDF replaces it.
 static const float kHairSpecularF0 = 0.04f;
 
-// The normal the existing surface model shades a fibre with: the direction to the camera with its part along the strand
+// The normal the host's surface model shades a fibre with: the direction to the camera with its part along the strand
 // removed, so the strand is lit as the side of a cylinder facing the viewer, turned across a strand wide enough to show
 // its roundness.
-float3 HairShadingNormal(HairHit hit, Camera camera)
+float3 HairShadingNormal(HairHit hit, OrgCamera camera)
 {
     const float3 toCamera = normalize(camera.positionWorldSpace.xyz - hit.position);
     float3 facing = toCamera - hit.tangent * dot(toCamera, hit.tangent);
@@ -55,7 +57,7 @@ void HairResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         return;
     }
 
-    const Camera camera = HairLoadMainCamera();
+    const OrgCamera camera = HairLoadMainCamera();
     const HairHit hit = HairReconstructHit(pixel, key, camera);
     StructuredBuffer<HairInstanceGPU> instances = ResourceDescriptorHeap[HAIR_INSTANCES];
     const HairInstanceGPU instance = instances[hit.cluster.instanceIndex];
@@ -64,45 +66,32 @@ void HairResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     // roughness and a specular colour, and its two payloads are the coat and fuzz lobes'.
     const float3 tangent = hit.tangent;
 
-    // The canonical surface (WriteCanonicalSurfaceSample in the renderer's canonicalSurface.hlsl): payload profile 0, so
-    // the payload targets are not read for this pixel and are left alone.
-    RWTexture2D<float4> baseColorOpacity = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::BaseColorOpacity)];
-    RWTexture2D<float4> normalRoughness = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::NormalRoughness)];
-    RWTexture2D<float4> specularAo = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::SpecularAo)];
-    RWTexture2D<float4> emissive = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::Emissive)];
-    RWTexture2D<float2> motion = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::Motion)];
-    RWTexture2D<uint2> identity = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::Identity)];
-    RWStructuredBuffer<SARPSurfaceRecordV1> records = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::Records)];
-    baseColorOpacity[pixel] = float4(saturate(instance.baseColor), 1.0f);
-    normalRoughness[pixel] = float4(normal, saturate(instance.roughness));
-    specularAo[pixel] = float4(kHairSpecularF0.xxx, 1.0f);
-    emissive[pixel] = 0.0f.xxxx;
+    // An opaque surface without emission or a payload: a rough dielectric with the groom's colour.
+    HairSurfaceSample surface;
+    surface.baseColor = saturate(instance.baseColor);
+    surface.opacity = 1.0f;
+    surface.normal = normal;
+    surface.roughness = saturate(instance.roughness);
+    surface.specularColor = kHairSpecularF0.xxx;
+    surface.ambientOcclusion = 1.0f;
+    surface.emissive = 0.0f.xxx;
 
-    // Current minus previous position in NDC, both without jitter, as the renderer's own surfaces write it
-    // (ComputeClodMotionVectorFromPrevWorld).
+    // Current minus previous position in NDC, both without jitter (OrgMotionVector's convention).
     const float4 clip = mul(mul(float4(hit.position, 1.0f), camera.view), camera.unjitteredProjection);
     const float4 previousClip = mul(mul(float4(hit.previousPosition, 1.0f), camera.prevView), camera.prevUnjitteredProjection);
-    motion[pixel] = clip.xy / clip.w - previousClip.xy / previousClip.w;
+    surface.motion = clip.xy / clip.w - previousClip.xy / previousClip.w;
 
-    // One record a pixel, at the pixel's own index. Semantic family and payload profile 0, no flags; OpenPBR table row 0
-    // supplies what the targets do not carry, as it does for SARP's grass.
-    const uint recordIndex = pixel.y * HAIR_VISIBILITY_WIDTH + pixel.x;
-    identity[pixel] = uint2(recordIndex, 0u);
-    SARPSurfaceRecordV1 record = (SARPSurfaceRecordV1)0;
-    record.sourceObjectId = uint2(0x52494148u, hit.cluster.instanceIndex); // "HAIR"
-    record.sourceMaterialId = uint2(hit.cluster.clusterIndex, hit.strandIndex);
-    records[recordIndex] = record;
+    // Who drew the pixel: "HAIR", the instance, the cluster and the strand.
+    surface.recordIndex = pixel.y * HAIR_VISIBILITY_WIDTH + pixel.x;
+    surface.objectId = uint2(0x52494148u, hit.cluster.instanceIndex); // "HAIR"
+    surface.materialId = uint2(hit.cluster.clusterIndex, hit.strandIndex);
+    HairSurfaceWrite(pixel, surface);
 
-    // Depth, in the three forms the frame holds it (PerViewPrimaryDepthCopyCS): linear view depth, and device depth for
-    // the unjittered projection twice. The key's depth is the rasterizer's, at this pixel.
+    // Depth: linear view depth, and device depth for the unjittered projection. The key's depth is the rasterizer's, at
+    // this pixel.
     const float depth = asfloat(HairVisKeyDepthBits(key) << 1u);
     const float deviceDepth = -camera.unjitteredProjection[2][2] + camera.unjitteredProjection[3][2] / depth;
-    RWTexture2D<float> linearDepthTexture = ResourceDescriptorHeap[HAIR_LINEAR_DEPTH];
-    RWTexture2D<float> projectedDepthTexture = ResourceDescriptorHeap[HAIR_PROJECTED_DEPTH];
-    RWTexture2D<float> deviceDepthTexture = ResourceDescriptorHeap[HAIR_DEVICE_DEPTH];
-    linearDepthTexture[pixel] = depth;
-    projectedDepthTexture[pixel] = deviceDepth;
-    deviceDepthTexture[pixel] = deviceDepth;
+    HairSurfaceWriteDepth(pixel, depth, deviceDepth);
 
     RWStructuredBuffer<uint> counters = ResourceDescriptorHeap[HAIR_COUNTERS];
     InterlockedAdd(counters[HAIR_COUNTER_PIXELS_RESOLVED], 1u);
@@ -115,7 +104,7 @@ void HairResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 void HairProbeCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
     RWStructuredBuffer<uint> probe = ResourceDescriptorHeap[HAIR_PROBE];
-    const Camera camera = HairLoadMainCamera();
+    const OrgCamera camera = HairLoadMainCamera();
     if (all(dispatchThreadId.xy == 0u))
     {
         probe[1] = HAIR_VISIBILITY_WIDTH;
@@ -148,19 +137,14 @@ void HairProbeCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     {
         return;
     }
-    Texture2D<float> linearDepthTexture = ResourceDescriptorHeap[HAIR_LINEAR_DEPTH];
-    Texture2D<float> projectedDepthTexture = ResourceDescriptorHeap[HAIR_PROJECTED_DEPTH];
-    Texture2D<float> deviceDepthTexture = ResourceDescriptorHeap[HAIR_DEVICE_DEPTH];
-    Texture2D<float2> motion = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::Motion)];
-    Texture2D<float4> normalRoughness = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::NormalRoughness)];
-    const float2 motionVector = motion[pixel];
+    const float2 motionVector = HairSurfaceReadMotion(pixel);
     const uint base = HAIR_PROBE_HEADER_WORDS + row * HAIR_PROBE_ROW_WORDS;
     probe[base + 0u] = pixel.x | (pixel.y << 16u);
     probe[base + 1u] = (uint)key; // the segment id
     probe[base + 2u] = HairVisKeyDepthBits(key) << 1u; // the key's depth, as a float's bits
-    probe[base + 3u] = asuint(linearDepthTexture[pixel]);
-    probe[base + 4u] = asuint(projectedDepthTexture[pixel]);
-    probe[base + 5u] = asuint(deviceDepthTexture[pixel]);
+    probe[base + 3u] = asuint(HairSurfaceReadLinearDepth(pixel));
+    probe[base + 4u] = asuint(HairSurfaceReadProjectedDepth(pixel));
+    probe[base + 5u] = asuint(HairSurfaceReadDeviceDepth(pixel));
     probe[base + 6u] = asuint(motionVector.x);
     probe[base + 7u] = asuint(motionVector.y);
     if (HAIR_COMPOSITE_INFO != HAIR_INVALID_INDEX)
@@ -173,6 +157,6 @@ void HairProbeCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         return;
     }
     // The stored normal's length (1 where the resolve wrote it) and the roughness.
-    probe[base + 8u] = asuint(length(normalRoughness[pixel].xyz));
-    probe[base + 9u] = asuint(normalRoughness[pixel].w);
+    probe[base + 8u] = asuint(length(HairSurfaceReadNormal(pixel)));
+    probe[base + 9u] = asuint(HairSurfaceReadRoughness(pixel));
 }

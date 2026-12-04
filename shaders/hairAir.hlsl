@@ -37,7 +37,7 @@
 #define HAIR_COLLIDER_LISTS UintRootConstant19      // StructuredBuffer<uint>: the instances' collider lists (step S11d)
 #define HAIR_MESH_COLLIDERS UintRootConstant13      // StructuredBuffer<HairMeshColliderGPU>
 #define HAIR_MESH_FIELDS UintRootConstant14         // StructuredBuffer<uint2>
-#define HAIR_WIND_FRAME UintRootConstant15          // StructuredBuffer<DynamicWindFrameGPU>; HAIR_INVALID_INDEX: not in the graph
+#define HAIR_WIND_FRAME UintRootConstant15          // the host wind field's frame state (hair.wind.v1); HAIR_INVALID_INDEX: not in the graph
 #define HAIR_AIR_WORK UintRootConstant16            // RWStructuredBuffer<float4>: two a cell (Hair.AirWork)
 #define HAIR_AIR_SWEEP UintRootConstant17           // the pressure pass's sweep: bit 0 its colour, the rest the sweep's number
 
@@ -74,7 +74,7 @@ struct HairAirContext
     float kilogramsPerUnit; // a grid mass unit, kg
     float fluidMass;        // a cell's air, kg
     float fractionPerUnit;  // stage 4 M3: the fibre volume fraction one fibre volume unit makes in a cell
-    PerObjectBuffer object;
+    OrgInstanceTransform object;
 };
 
 float3 HairAirFree(HairAirContext c, float3 position)
@@ -90,7 +90,6 @@ bool HairAirLoad(uint groupId, out HairSimGroup group, out HairAirContext c)
     StructuredBuffer<HairSimGroup> simGroups = ResourceDescriptorHeap[HAIR_SIM_GROUPS];
     StructuredBuffer<HairSimFrameGPU> simFrame = ResourceDescriptorHeap[HAIR_SIM_FRAME];
     RWStructuredBuffer<HairGridStateGPU> gridStates = ResourceDescriptorHeap[HAIR_GRID_STATE];
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
     StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
     group = simGroups[HAIR_SIM_GROUP_FIRST + groupId];
     c = (HairAirContext)0;
@@ -108,7 +107,7 @@ bool HairAirLoad(uint groupId, out HairSimGroup group, out HairAirContext c)
     c.oldOrigin = state.airOrigin;
     c.seconds = c.instance.airFieldSeconds;
     c.reset = (c.instance.airFieldFlags & HAIR_AIR_FIELD_RESET) != 0u;
-    c.object = HairSimPreviousModel(perObject[c.instance.perObjectIndex], simPrevious[c.instanceIndex]);
+    c.object = HairSimPreviousModel(HairLoadInstanceTransform(c.instance.perObjectIndex), simPrevious[c.instanceIndex]);
     c.reference = HairGridReferenceVelocity(c.object.model, c.object.prevModel, c.sim.gridFrameSeconds);
     c.source = HairMakeAirSource(c.sim, HAIR_WIND_FRAME, c.instanceIndex);
     c.time = c.sim.time + c.sim.stepSeconds * (float)c.sim.stepCount;

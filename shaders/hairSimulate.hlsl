@@ -75,7 +75,7 @@
 #define HAIR_MESH_FIELDS UintRootConstant27         // StructuredBuffer<uint2>: the mesh colliders' fields
 #define HAIR_MESH_SKINNED UintRootConstant28        // StructuredBuffer<float4>: their proxies as skinned
 #define HAIR_MESH_TRIANGLES UintRootConstant29      // StructuredBuffer<HairMeshTriangleGPU>: their triangles
-#define HAIR_WIND_FRAME UintRootConstant30          // StructuredBuffer<DynamicWindFrameGPU>: ProceduralWind's frame state; HAIR_INVALID_INDEX: not in the graph (stage 4 M0)
+#define HAIR_WIND_FRAME UintRootConstant30          // the host wind field's frame state (hair.wind.v1); HAIR_INVALID_INDEX: not in the graph (stage 4 M0)
 #define HAIR_GRID_AIR UintRootConstant31            // StructuredBuffer<float>: a grid cell's transmittance, Hair.GridAir (stage 4 M1)
 #define HAIR_CONTACT_LOAD UintRootConstant32        // StructuredBuffer<int4>: two a contact row, Hair.ContactLoad (step S10b, hairContact.hlsl)
 // Step S11c, hair.sim dispatch "inline" (the default): not 0: a guide asleep that stays asleep takes the rest path (HairRestGuide,

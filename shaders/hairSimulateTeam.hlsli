@@ -470,9 +470,8 @@ void HairTeamPreGather(uint3 groupId, uint groupIndex)
     {
         return;
     }
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
     StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
-    const PerObjectBuffer object = HairSimPreviousModel(perObject[instance.perObjectIndex], simPrevious[instanceIndex]);
+    const OrgInstanceTransform object = HairSimPreviousModel(HairLoadInstanceTransform(instance.perObjectIndex), simPrevious[instanceIndex]);
     const float3 reference = HairGridReferenceVelocity(object.model, object.prevModel, sim.gridFrameSeconds);
     const uint taskRounds = (gsT_ListCount * gsT_Stride + HAIR_TEAM_THREADS - 1u) / HAIR_TEAM_THREADS;
     uint t0;

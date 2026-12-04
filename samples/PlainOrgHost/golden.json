@@ -1,0 +1,22 @@
+{
+    "bbox": [
+        150,
+        113,
+        328,
+        171
+    ],
+    "coveredPixels": 2837,
+    "depthPixels": 0,
+    "frames": 90,
+    "height": 320,
+    "meanDepth": 0.0,
+    "meanLuminance": 0.2108277492024342,
+    "tolerance": {
+        "bboxPixels": 12,
+        "coveredPixelsRelative": 0.15,
+        "depthPixelsRelative": 0.3,
+        "meanDepthRelative": 0.05,
+        "meanLuminanceRelative": 0.15
+    },
+    "width": 480
+}

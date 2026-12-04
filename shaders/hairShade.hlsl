@@ -7,10 +7,11 @@
 // many pixels wide is not shaded as round, and a shadow's edge is resolved along the strand only, at the spacing of its
 // vertices (HairFrameGPU::segmentPixels on screen).
 //
-// The light loop is hair's own, built from the renderer's pieces: the light model (EvaluateLightAtPoint,
-// LightIncidentRadiance), the occlusion lookup (EvaluateLightOcclusion: the virtual shadow map for the sun and for spot
-// and point lights with faces) and, for HAIR_LIGHTS_GRID, the light grid's forward runs. The renderer's own loop
-// (EvaluateDirectLighting) is the surface model's and drops light from behind the surface. The response is
+// The light loop is hair's own, built from the host's pieces through the hair.lighting.v1 interface
+// (interfaces/hairLighting.v1.hlsli): the light model (HairLightingEvaluate, HairLightingRadiance), the occlusion lookup
+// (HairLightingOcclusion: in BasicRenderer the virtual shadow map for the sun and for spot and point lights with faces)
+// and, for HAIR_LIGHTS_GRID, the light grid's forward runs. A host's own loop is its surface model's and drops light from
+// behind the surface. The response is
 // HairEvaluateBsdf (hairBsdf.hlsli), and the environment's is HairBsdfEnvironmentSample's four directions, with the
 // environment's radiance along each taken from its spherical harmonics.
 //
@@ -39,18 +40,15 @@
 // too, it is not asked. A vertex without a volume is looked up as before and so is shadowed by hair in the map, its
 // own groom's included.
 
-// A vertex can lie anywhere in front of the opaque surface: read the light grid's forward runs.
-#define LIGHT_GRID_FORWARD 1
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
-#include "include/lighting.hlsli"
 #include "HairShaders/hairCommon.hlsli"
+#include "HairShaders/interfaces/hairLighting.v1.hlsli"
 #include "HairShaders/hairShading.hlsli"
 #include "HairShaders/hairBsdf.hlsli"
 #include "HairShaders/hairVolume.hlsli"
 
-// HairShadePass::Record. The camera, the lights, the environment and the shadow map are bound by name; root constants
-// 24 and 25 are the lighting switches (MiscShadowingMode, MiscEnablePunctualLights).
+// HairShadePass::Record. The camera, the lights, the environment and the shadow map are the host's (hair.view.v1,
+// hair.lighting.v1); in BasicRenderer root constants 24 and 25 are the lighting switches (MiscShadowingMode,
+// MiscEnablePunctualLights).
 #define HAIR_FRAME_STATE UintRootConstant0       // StructuredBuffer<HairFrameGPU>
 #define HAIR_COUNTERS UintRootConstant1          // RWStructuredBuffer<uint>
 #define HAIR_VISIBLE_CLUSTERS UintRootConstant2  // StructuredBuffer<HairVisibleCluster>
@@ -67,11 +65,11 @@
 #define HAIR_VOLUMES UintRootConstant12          // StructuredBuffer<HairVolumeGPU>: the density volumes, one row per instance
 #define HAIR_VOXELS UintRootConstant13           // StructuredBuffer<uint>: their voxels
 #define HAIR_SCATTER_TABLES UintRootConstant14   // StructuredBuffer<HairScatterRow>: HAIR_SCATTER_TABLE_ROWS rows per instance
-#define HAIR_SHADOW_STATIC_PAGES UintRootConstant15 // Texture2D<uint>: the shadow map's cached pages, or HAIR_INVALID_INDEX
+#define HAIR_SHADOW_STATIC_PAGES UintRootConstant15 // the shadow map's cached pages (HairLightingOpaqueInsideBox), or HAIR_INVALID_INDEX
 
 struct HairShadePoint
 {
-    FragmentInfo fragment; // what the occlusion lookup reads: the position, its pixel and, as the normal, the light's direction
+    HairLightReceiver receiver; // what the occlusion lookup reads: the position, its pixel and, as the normal, the light's direction
     float3 tangent;
     float3 view;
     HairFibreMaterial material;
@@ -91,7 +89,7 @@ HairVolumeMarch HairShadeMarch(inout HairShadePoint shadePoint, HairFrameGPU fra
     StructuredBuffer<uint> voxels = ResourceDescriptorHeap[HAIR_VOXELS];
     // Each march of a vertex takes its own offset: the golden ratio's multiples of the vertex's.
     const float offset = frac(shadePoint.marchOffset + 0.618034f * (float)shadePoint.marchCount);
-    const HairVolumeMarch march = HairMarchVolume(shadePoint.volume, voxels, shadePoint.fragment.fragPosWorldSpace, direction, maxDistance,
+    const HairVolumeMarch march = HairMarchVolume(shadePoint.volume, voxels, shadePoint.receiver.position, direction, maxDistance,
         steps, frame.volumeBias, offset);
     ++shadePoint.marchCount;
     shadePoint.marchSteps += march.steps;
@@ -122,30 +120,12 @@ float3 HairFibreCountColor(float fibreCount)
     return saturate(float3(level, level - 1.0f, level - 2.0f));
 }
 
-// The environment's radiance along a direction, as its second-order spherical harmonics have it: the renderer keeps
-// them convolved with the cosine lobe (irradianceSH, IBL.hlsli), so this is the irradiance of a surface facing
+// The environment's radiance along a direction, as its second-order spherical harmonics have it: the host keeps them
+// convolved with the cosine lobe (HairLightingLoadEnvironment), so this is the irradiance of a surface facing
 // `direction` over pi, the environment blurred by a cosine lobe.
-struct HairEnvironment
+float3 HairEnvironmentRadiance(HairEnvironmentSH environment, float3 n)
 {
-    float3 coefficients[9];
-};
-
-HairEnvironment HairLoadEnvironment(uint environmentIndex)
-{
-    StructuredBuffer<EnvironmentInfo> environments = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Environment::InfoBuffer)];
-    const EnvironmentInfo info = environments[environmentIndex];
-    HairEnvironment environment;
-    for (uint i = 0u; i < 9u; ++i)
-    {
-        environment.coefficients[i] = float3(info.sphericalHarmonics[3u * i], info.sphericalHarmonics[3u * i + 1u],
-            info.sphericalHarmonics[3u * i + 2u]) * (info.sphericalHarmonicsScale * SH_FLOAT_SCALE_INVERSE);
-    }
-    return environment;
-}
-
-float3 HairEnvironmentRadiance(HairEnvironment environment, float3 n)
-{
-    // irradianceSH's basis.
+    // The basis of BasicRenderer's irradianceSH (IBL.hlsli).
     const float3 irradiance = environment.coefficients[0] + environment.coefficients[1] * n.y + environment.coefficients[2] * n.z +
         environment.coefficients[3] * n.x + environment.coefficients[4] * (n.y * n.x) + environment.coefficients[5] * (n.y * n.z) +
         environment.coefficients[6] * (3.0f * n.z * n.z - 1.0f) + environment.coefficients[7] * (n.z * n.x) +
@@ -153,79 +133,41 @@ float3 HairEnvironmentRadiance(HairEnvironment environment, float3 n)
     return max(irradiance, 0.0f.xxx) * (1.0f / HAIR_BSDF_PI);
 }
 
-// Whether a rigid opaque caster shadows `position` from inside its groom's box: an occluder between the vertex and the
-// point `exitDistance` along `toLight`, in the shadow map's cached pages. False where those do not answer: no page, no
-// cached content, or a clipmap in which hair is drawn into the cached pages itself.
-bool HairShadeOpaqueInsideBox(float3 position, float3 toLight, float exitDistance, HairFrameGPU frame, uint clipmapCount)
+void HairAccumulateLight(uint lightIndex, inout HairShadePoint shadePoint, OrgCamera camera, HairLightingOptions options,
+    HairFrameGPU frame, uint lobeMask, uint parts, inout HairLightingLookups lookups, inout float3 color)
 {
-#if defined(LIGHTING_NO_VIRTUAL_SHADOW_MAPS)
-    return false;
-#else
-    const uint activeClipmapCount = min(clipmapCount, kCLodVirtualShadowClipmapCount);
-    if (activeClipmapCount == 0u || HAIR_SHADOW_STATIC_PAGES == HAIR_INVALID_INDEX)
-    {
-        return false;
-    }
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Shadows::CLodClipmapInfo)];
-    StructuredBuffer<CLodVirtualShadowMainCameraInfo> compactMainCameraBuffer = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Shadows::CLodCompactMainCamera)];
-    StructuredBuffer<CLodVirtualShadowCompactShadowCameraInfo> compactShadowCameraBuffer = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Shadows::CLodCompactShadowCameras)];
-    StructuredBuffer<float4> directionalPageViewInfo = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Shadows::CLodDirectionalPageViewInfo)];
-    Texture2DArray<uint> pageTable = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Shadows::CLodPageTable)];
-    Texture2D<uint> staticPages = ResourceDescriptorHeap[HAIR_SHADOW_STATIC_PAGES];
-    // The renderer's own single-texel lookup, given the cached pages in place of the frame's.
-    CLodVirtualShadowDebugInfo info;
-    const CLodVirtualShadowLookupResult lookup = CLodVirtualShadowLookupDirectionalOcclusion(position, toLight, activeClipmapCount,
-        clipmapInfos, compactMainCameraBuffer, compactShadowCameraBuffer, directionalPageViewInfo, pageTable, staticPages,
-        float2(0.0f, 0.0f), info);
-    if (lookup.valid == 0u || lookup.depthAvailable == 0u || lookup.sampledClipmapIndex >= activeClipmapCount ||
-        (lookup.clipmapInfo.flags & kCLodVirtualShadowClipmapDynamicSkinnedFlag) == 0u ||
-        (info.sampledPageEntry & kCLodVirtualShadowContentValidMask) == 0u)
-    {
-        return false;
-    }
-    // A cached page's depths are along the light from where the clipmap's view was when the page was drawn.
-    const CLodVirtualShadowCompactShadowCameraInfo lightCamera = compactShadowCameraBuffer[lookup.sampledClipmapIndex];
-    const float occluderDepth = lookup.closestDepth + directionalPageViewInfo[lookup.sampledPhysicalPageIndex].z - lightCamera.view[3][2];
-    const float occluderDistance = -mul(float4(position, 1.0f), lightCamera.view).z - occluderDepth;
-    // The texel's depth is that of a surface that may slope across it: an occluder has to be clear of the vertex.
-    return occluderDistance > frame.shadowReceiverBias + 2.0f * lookup.clipmapInfo.texelWorldSize && occluderDistance <= exitDistance;
-#endif
-}
-
-void HairAccumulateLight(uint lightIndex, inout HairShadePoint shadePoint, Camera camera, DirectLightingOptions options,
-    HairFrameGPU frame, uint lobeMask, uint parts, inout DirectLightingResult lookups, inout float3 color)
-{
-    StructuredBuffer<LightInfo> lights = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Light::InfoBuffer)];
-    const LightInfo light = lights[lightIndex];
-    const LightFragmentData lightData = EvaluateLightAtPoint(light, shadePoint.fragment.fragPosWorldSpace);
-    if (!LightInRange(light, lightData))
+    const HairLight light = HairLightingLoadLight(lightIndex);
+    const HairLightSample lightData = HairLightingEvaluate(light, shadePoint.receiver.position);
+    if (!HairLightingInRange(light, lightData))
     {
         return;
     }
-    const float3 radiance = LightIncidentRadiance(lightData);
+    const float3 radiance = HairLightingRadiance(lightData);
     if (!any(radiance > 0.0f))
     {
         return;
     }
-    shadePoint.fragment.normalWS = lightData.lightToFrag;
-    // With hair in the sun's shadow map, a vertex with a volume leaves its own groom's hair to the volume.
-    ConstantBuffer<PerFrameBuffer> perFrame = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerFrameBuffer)];
-    FragmentInfo receiver = shadePoint.fragment;
+    const float3 toLight = HairLightSampleDirection(lightData);
+    shadePoint.receiver.direction = toLight;
+    // With hair in the sun's shadow map, a vertex with a volume leaves its own groom's hair to the volume. Whether a rigid
+    // opaque caster shadows it from inside its groom's box is the host's to say (HairLightingOpaqueInsideBox): an
+    // occluder between the vertex and the box's edge toward the light.
+    HairLightReceiver receiver = shadePoint.receiver;
     bool opaqueInsideBox = false;
-    if ((frame.shadowFlags & HAIR_SHADOW_FLAG_ENABLED) != 0u && shadePoint.hasVolume && options.virtualShadowMaps &&
-        lightIndex == perFrame.sunLightIndex)
+    if ((frame.shadowFlags & HAIR_SHADOW_FLAG_ENABLED) != 0u && shadePoint.hasVolume && HairLightingShadowMapsEnabled(options) &&
+        HairLightingIsSun(lightIndex))
     {
         float enter;
         float exit;
-        HairVolumeRayRange(shadePoint.volume, HairVolumeGridPosition(shadePoint.volume, receiver.fragPosWorldSpace),
-            HairVolumeGridDirection(shadePoint.volume, lightData.lightToFrag), enter, exit);
+        HairVolumeRayRange(shadePoint.volume, HairVolumeGridPosition(shadePoint.volume, receiver.position),
+            HairVolumeGridDirection(shadePoint.volume, toLight), enter, exit);
         const float exitDistance = max(exit, 0.0f);
-        opaqueInsideBox = HairShadeOpaqueInsideBox(receiver.fragPosWorldSpace, lightData.lightToFrag, exitDistance, frame,
-            perFrame.numDirectionalClipmaps);
-        receiver.fragPosWorldSpace += lightData.lightToFrag * exitDistance;
-        receiver.fragPosViewSpace = mul(float4(receiver.fragPosWorldSpace, 1.0f), camera.view).xyz;
+        opaqueInsideBox = HairLightingOpaqueInsideBox(receiver.position, toLight, exitDistance, frame.shadowReceiverBias,
+            HAIR_SHADOW_STATIC_PAGES);
+        receiver.position += toLight * exitDistance;
+        receiver.viewPosition = mul(float4(receiver.position, 1.0f), camera.view).xyz;
     }
-    float occlusion = opaqueInsideBox ? 1.0f : EvaluateLightOcclusion(light, lightIndex, receiver, camera, options, lookups);
+    float occlusion = opaqueInsideBox ? 1.0f : HairLightingOcclusion(light, lightIndex, receiver, camera, options, lookups);
     if (occlusion >= 1.0f)
     {
         return;
@@ -235,8 +177,8 @@ void HairAccumulateLight(uint lightIndex, inout HairShadePoint shadePoint, Camer
     const bool firstMarch = shadePoint.marchCount == 0u;
     if (shadePoint.hasVolume)
     {
-        const HairVolumeMarch march = HairShadeMarch(shadePoint, frame, lightData.lightToFrag,
-            light.type == LIGHT_TYPE_DIRECTIONAL ? 1.0e30f : lightData.distance, frame.volumeSteps);
+        const HairVolumeMarch march = HairShadeMarch(shadePoint, frame, toLight,
+            HairLightIsDirectional(light) ? 1.0e30f : HairLightSampleDistance(lightData), frame.volumeSteps);
         if (march.open <= 0.0f)
         {
             return;
@@ -245,7 +187,7 @@ void HairAccumulateLight(uint lightIndex, inout HairShadePoint shadePoint, Camer
         occlusion = 1.0f - (1.0f - occlusion) * march.open;
         fibreCount = march.fibreCount;
     }
-    const HairLightPath path = HairShadeLightPath(shadePoint, frame, fibreCount, dot(shadePoint.tangent, lightData.lightToFrag), parts);
+    const HairLightPath path = HairShadeLightPath(shadePoint, frame, fibreCount, dot(shadePoint.tangent, toLight), parts);
     if (shadePoint.hasVolume && firstMarch)
     {
         const uint debugView = (frame.shadeMask >> HAIR_SHADE_DEBUG_SHIFT) & HAIR_SHADE_DEBUG_MASK;
@@ -266,7 +208,7 @@ void HairAccumulateLight(uint lightIndex, inout HairShadePoint shadePoint, Camer
         }
     }
     color += (1.0f - occlusion) * radiance *
-        HairEvaluateBsdf(shadePoint.tangent, shadePoint.view, lightData.lightToFrag, shadePoint.material, path, lobeMask);
+        HairEvaluateBsdf(shadePoint.tangent, shadePoint.view, toLight, shadePoint.material, path, lobeMask);
 }
 
 [shader("compute")]
@@ -318,23 +260,22 @@ void HairShadeCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
     const float3 before = strandVertex != 0u ? poolVertices[row - 1u].position : position;
     const float3 after = strandVertex + 1u != strandVertexCount ? poolVertices[row + 1u].position : position;
 
-    ConstantBuffer<PerFrameBuffer> perFrame = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerFrameBuffer)];
-    const Camera camera = HairLoadMainCamera();
+    const OrgCamera camera = HairLoadMainCamera();
     HairShadePoint shadePoint;
     shadePoint.tangent = HairSafeNormalize(after - before, float3(0.0f, 1.0f, 0.0f));
     shadePoint.view = HairSafeNormalize(camera.positionWorldSpace.xyz - position, float3(0.0f, 0.0f, 1.0f));
     shadePoint.material = HairMakeFibreMaterial(instances[visible.instanceIndex],
         visible.instanceIndex * 0x9E3779B9u + visible.clusterIndex * HAIR_MAX_STRANDS_PER_CLUSTER + clusterStrand,
         shadePoint.tangent, shadePoint.view);
-    shadePoint.fragment = (FragmentInfo)0;
-    shadePoint.fragment.fragPosWorldSpace = position;
-    shadePoint.fragment.fragPosViewSpace = mul(float4(position, 1.0f), camera.view).xyz;
+    shadePoint.receiver = (HairLightReceiver)0;
+    shadePoint.receiver.position = position;
+    shadePoint.receiver.viewPosition = mul(float4(position, 1.0f), camera.view).xyz;
     // The vertex's pixel, for the light grid and the shadow lookup's noise: the nearest one on screen for a vertex that
     // is off it or behind the camera.
     const float2 size = float2((float)HAIR_VISIBILITY_WIDTH, (float)HAIR_VISIBILITY_HEIGHT);
     const float4 clip = mul(float4(position, 1.0f), camera.viewProjection);
     const float2 ndc = clip.xy / max(clip.w, camera.zNear);
-    shadePoint.fragment.pixelCoords = clamp(float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f) * size, 0.0f.xx, size - 1.0f);
+    shadePoint.receiver.pixel = clamp(float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f) * size, 0.0f.xx, size - 1.0f);
 
     // The instance's density volume, when the frame built one for it.
     shadePoint.hasVolume = false;
@@ -360,37 +301,34 @@ void HairShadeCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
     const uint parts = debugView == HAIR_SHADE_DEBUG_SCATTER_GLOBAL ? HAIR_SCATTER_PART_GLOBAL
         : debugView == HAIR_SHADE_DEBUG_SCATTER_LOCAL ? HAIR_SCATTER_PART_LOCAL : HAIR_SCATTER_PART_ALL;
 
-    // The lighting switches as a lighting pass's root constants give them. Stochastic lighting has no entry for a
-    // receiver that is not a surface, and no shadow map: hair is then lit by every light, unshadowed.
-    DirectLightingOptions options = DirectLightingOptionsFromRoot();
-    DirectLightingResult lookups = (DirectLightingResult)0;
-    lookups.hasShadowDebug = false;
-    lookups.shadowDebug = CLodVirtualShadowInitDebugInfo(0xFFFFFFFFu);
+    // The lighting switches, as the host gives them. A host without a shadow map, or with lighting hair has no entry in,
+    // turns punctual lights or shadow maps off here.
+    HairLightingOptions options = HairLightingLoadOptions();
+    HairLightingLookups lookups = HairLightingInitLookups();
     float3 color = 0.0f.xxx;
     const uint lobeMask = frame.shadeMask & HAIR_LOBE_ALL;
-    if (options.punctualLights && lobeMask != 0u)
+    if (HairLightingPunctualLightsEnabled(options) && lobeMask != 0u)
     {
         if (frame.lightLookup == HAIR_LIGHTS_GRID)
         {
-            const LightGridRange range =
-                LightGridLoadRange(shadePoint.fragment.pixelCoords, shadePoint.fragment.fragPosViewSpace.z, perFrame, camera);
-            for (uint i = 0u; i < range.count; ++i)
+            const HairLightGridRange range =
+                HairLightingLoadGridRange(shadePoint.receiver.pixel, shadePoint.receiver.viewPosition.z, camera);
+            for (uint i = 0u; i < HairLightGridCount(range); ++i)
             {
-                HairAccumulateLight(LightGridLight(range, i), shadePoint, camera, options, frame, lobeMask, parts, lookups, color);
+                HairAccumulateLight(HairLightGridLight(range, i), shadePoint, camera, options, frame, lobeMask, parts, lookups, color);
             }
         }
         else
         {
-            StructuredBuffer<uint> activeLightIndices = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Light::ActiveLightIndices)];
-            for (uint i = 0u; i < perFrame.numLights; ++i)
+            for (uint i = 0u; i < HairLightingActiveLightCount(); ++i)
             {
-                HairAccumulateLight(activeLightIndices[i], shadePoint, camera, options, frame, lobeMask, parts, lookups, color);
+                HairAccumulateLight(HairLightingActiveLight(i), shadePoint, camera, options, frame, lobeMask, parts, lookups, color);
             }
         }
     }
     if ((HAIR_SHADE_FLAGS & HAIR_SHADE_FLAG_ENVIRONMENT) != 0u && (frame.shadeMask & HAIR_SHADE_ENVIRONMENT) != 0u)
     {
-        const HairEnvironment environment = HairLoadEnvironment(perFrame.activeEnvironmentIndex);
+        const HairEnvironmentSH environment = HairLightingLoadEnvironment();
         float3 ambient = 0.0f.xxx;
         if (shadePoint.hasVolume)
         {
@@ -448,12 +386,12 @@ void HairShadeCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
     }
     poolColors[row] = HairPackColor(color);
 
-    // The frame's counts, one atomic per wave each. The shadow lookup the renderer reports is that of the light its
-    // shadow map debug views show: the sun, unless the user picked another.
-    const bool lookedUp = lookups.hasShadowDebug;
-    const bool missing = lookedUp && lookups.shadowDebug.sampledClipmapIndex == 0xFFFFFFFFu;
-    const bool coarser = lookedUp && !missing && lookups.shadowDebug.sampledClipmapIndex != lookups.shadowDebug.preferredClipmapIndex;
-    const bool cleared = lookedUp && (lookups.shadowDebug.flags & kCLodVirtualShadowDebugFlagSampledTexelCleared) != 0u;
+    // The frame's counts, one atomic per wave each. The shadow lookup is the one the host reports for its debug views.
+    bool lookedUp;
+    bool missing;
+    bool coarser;
+    bool cleared;
+    HairLightingLookupOutcome(lookups, lookedUp, missing, coarser, cleared);
     const uint shadedCount = WaveActiveCountBits(true);
     const uint volumeCount = WaveActiveCountBits(shadePoint.hasVolume);
     const uint marchCount = WaveActiveSum(shadePoint.marchCount);

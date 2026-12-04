@@ -62,15 +62,13 @@ void HairSelectCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     StructuredBuffer<HairClusterAggregate> aggregates = ResourceDescriptorHeap[HAIR_AGGREGATES];
     StructuredBuffer<HairRootBinding> rootBindings = ResourceDescriptorHeap[HAIR_ROOT_BINDINGS];
     StructuredBuffer<HairFrameGPU> frameState = ResourceDescriptorHeap[HAIR_FRAME_STATE];
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
-    ConstantBuffer<PerFrameBuffer> perFrame = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerFrameBuffer)];
     RWStructuredBuffer<uint> counters = ResourceDescriptorHeap[HAIR_COUNTERS];
     RWStructuredBuffer<HairVisibleCluster> visibleClusters = ResourceDescriptorHeap[HAIR_VISIBLE_CLUSTERS];
 
     const uint clusterIndex = dispatchThreadId.x;
     const HairClusterHeader cluster = clusters[instance.clusterBase + clusterIndex];
     const HairFrameGPU frame = frameState[0];
-    const Camera camera = HairLoadMainCamera();
+    const OrgCamera camera = HairLoadMainCamera();
     const bool counting = HAIR_SELECT_COUNT != 0u;
     if (!counting)
     {
@@ -83,7 +81,7 @@ void HairSelectCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     // The cluster's bounds follow its first strand's root, as its strands follow theirs. That is exact while every root
     // of the instance moves with one matrix; with a skin binding per root it is what the margin below allows for.
-    const PerObjectBuffer object = perObject[instance.perObjectIndex];
+    const OrgInstanceTransform object = HairLoadInstanceTransform(instance.perObjectIndex);
     const float scale = HairModelScale(object.model);
     const HairRootBinding firstRoot = rootBindings[instance.strandBase + cluster.strandOffset];
     float4x4 skin;
@@ -112,7 +110,7 @@ void HairSelectCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     // Projection as CLod's ProjectedGeometricError: by view depth, not distance, at the near side of the bounds.
     const float depth = max(-viewCenter.z - radius, camera.zNear);
-    const float pixelsPerMetre = HairPixelsPerMetreAtUnitDepth(camera, (float)perFrame.screenResY) / depth;
+    const float pixelsPerMetre = HairPixelsPerMetreAtUnitDepth(camera, (float)HairViewScreenHeight()) / depth;
 
     // Strand spacing from the aggregate's density (strands per cross-section area); from the bounds when it has none.
     const HairClusterAggregate aggregate = aggregates[instance.clusterBase + clusterIndex];
@@ -634,7 +632,6 @@ void HairEvaluate(uint3 groupId, uint strandIndex, const bool pgiKernel)
     StructuredBuffer<HairStrandRecord> strands = ResourceDescriptorHeap[HAIR_STRANDS];
     StructuredBuffer<HairRootBinding> rootBindings = ResourceDescriptorHeap[HAIR_ROOT_BINDINGS];
     StructuredBuffer<HairPackedPoint> points = ResourceDescriptorHeap[HAIR_POINTS];
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
     RWStructuredBuffer<HairPoolVertex> poolVertices = ResourceDescriptorHeap[HAIR_POOL_VERTICES];
     RWStructuredBuffer<uint> poolSegmentIds = ResourceDescriptorHeap[HAIR_POOL_SEGMENT_IDS];
 
@@ -643,7 +640,7 @@ void HairEvaluate(uint3 groupId, uint strandIndex, const bool pgiKernel)
     const uint strandRow = cluster.strandOffset + strandIndex;
     const HairStrandRecord strand = strands[instance.strandBase + strandRow];
     const HairRootBinding rootBinding = rootBindings[instance.strandBase + strandRow];
-    const PerObjectBuffer object = perObject[instance.perObjectIndex];
+    const OrgInstanceTransform object = HairLoadInstanceTransform(instance.perObjectIndex);
     const HairRootFramePair rootFrame = HairMakeRootFramePair(instance, rootBinding, object, frame.frameNumber);
     const HairRootFollow follow = HairMakeRootFollow(rootBinding, rootFrame.current, HairModelScale(object.model));
     const HairRootFollow previousFollow =

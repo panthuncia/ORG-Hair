@@ -4,21 +4,50 @@
 #include "Hair/HairDragShared.h"
 #include "Hair/HairRod.h"
 
-#include <BasicRenderer/Extensions/MeshCollisionProxy.h>
-#include <BasicRenderer/Extensions/VirtualGeometry/CLodCommon.h>
-
 #include <nlohmann/json.hpp>
+
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace br::hair {
 namespace {
 
 using Json = nlohmann::json;
+
+// A command's request as the handlers read it: the name it was invoked by and the whole request document.
+struct HairCommandRequest {
+    std::string_view command;
+    const Json& args;
+};
+
+// Registers handlers that take and return JSON documents with the host's command service, which takes and returns JSON
+// text: the request is parsed, and the handler's reply serialized (null: an empty reply). A handler fails a request by
+// throwing, as before.
+struct HairCommandRegistrar {
+    org::modules::ICommandService& service;
+    std::vector<org::modules::Registration>& registrations;
+
+    void Register(std::string name, std::function<Json(const HairCommandRequest&)> handler)
+    {
+        org::modules::CommandDesc desc;
+        desc.name = std::move(name);
+        registrations.push_back(service.RegisterCommand(std::move(desc),
+            [handler = std::move(handler)](const org::modules::CommandRequest& request) {
+                const Json args = Json::parse(request.argsJson);
+                const Json fields = handler(HairCommandRequest{ request.command, args });
+                return org::modules::CommandReply::Ok(fields.is_null() ? std::string() : fields.dump());
+            }));
+    }
+};
 
 Float3 ReadFloat3(const Json& object, const char* name, Float3 fallback)
 {
@@ -388,8 +417,8 @@ Json DescribeShadows(const HairShadowSettings& shadows, const HairShadowStats& s
         { "total_invalidations", stats.totalInvalidations },
         { "dropped_invalidations", stats.droppedInvalidations },
         // The shadow map's own: the sun's clipmaps in use, and how many of the finest it redraws deformable casters into every frame.
-        { "sun_clipmaps", g_clodSkinnedShadowActiveClipmapCount.load(std::memory_order_relaxed) },
-        { "dynamic_clipmaps", g_clodSkinnedShadowEffectiveDynamicClipmapCount.load(std::memory_order_relaxed) },
+        { "sun_clipmaps", stats.sunClipmaps },
+        { "dynamic_clipmaps", stats.dynamicClipmaps },
     };
 }
 
@@ -999,9 +1028,11 @@ Json DescribeStats(const HairStats& stats)
 
 } // namespace
 
-void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std::shared_ptr<HairRuntime> runtime)
+std::vector<org::modules::Registration> RegisterHairCommands(org::modules::ICommandService& service, std::shared_ptr<HairRuntime> runtime)
 {
-    commands.Register("hair.load", [runtime](const br::diagnostics::ControlRequest& request) {
+    std::vector<org::modules::Registration> registrations;
+    HairCommandRegistrar commands{ service, registrations };
+    commands.Register("hair.load", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         HairGroomRequest groom;
         groom.path = args.value("path", std::string());
@@ -1180,7 +1211,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         return reply;
     });
     // Step S7: hair.tie {instance, tie, release: true|false}: releases one of an instance's ties (or ties it again).
-    commands.Register("hair.tie", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.tie", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         std::string error;
         const auto released = runtime->SetTieReleased(args.value("instance", 0u), args.value("tie", 0u), args.value("release", true), error);
@@ -1190,7 +1221,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
     // Step S11e: hair.cover {instance, entity, center, radii | radius, axis, rim, top, margin, shell, reach, blend_seconds, release_seconds,
     // cull}: covers an instance with the collider of its list on `entity` (a helmet's or a hat's mesh field; docs/hair.md, "Covering hair
     // (helmets, hats)"); {instance, release: true} starts the release; {instance} alone returns the status.
-    commands.Register("hair.cover", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.cover", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         const auto instance = args.find("instance");
         if (instance == args.end() || !instance->is_number_unsigned()) throw std::runtime_error("hair.cover needs instance");
@@ -1219,7 +1250,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         return Json{ { "instance", index }, { "phase", status->phase }, { "entity", status->entity }, { "seconds", status->seconds },
             { "share", status->share }, { "slot", status->slot }, { "pin_rows", status->pinRows } };
     });
-    commands.Register("hair.attach", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.attach", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         const auto asset = args.find("asset");
         if (asset == args.end() || !asset->is_number_unsigned()) throw std::runtime_error("hair.attach needs asset");
@@ -1238,7 +1269,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         return Json{ { "instance", *instance }, { "solver", asked } };
     });
     // Only the fields given change.
-    commands.Register("hair.material", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.material", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         const auto instance = args.find("instance");
         if (instance == args.end() || !instance->is_number_unsigned()) throw std::runtime_error("hair.material needs instance");
@@ -1266,23 +1297,23 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         return Json{ { "instance", id }, { "material", DescribeMaterial(material) }, { "physical", DescribePhysical(physical) },
             { "solver", SolverName(static_cast<std::uint32_t>(solver)) } };
     });
-    commands.Register("hair.clear", [runtime](const br::diagnostics::ControlRequest&) {
+    commands.Register("hair.clear", [runtime](const HairCommandRequest&) {
         runtime->Clear();
         return Json::object();
     });
-    commands.Register("hair.selfcheck", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.selfcheck", [runtime](const HairCommandRequest& request) {
         const bool enabled = request.args.value("enabled", true);
         runtime->SetSelfCheck(enabled, request.args.value("roots", 8u));
         return Json{ { "enabled", enabled } };
     });
-    commands.Register("hair.stats", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.stats", [runtime](const HairCommandRequest& request) {
         if (const auto continuous = request.args.find("continuous"); continuous != request.args.end()) {
             runtime->SetContinuousCounters(continuous->get<bool>());
         }
         return DescribeStats(runtime->Stats());
     });
     // Only the fields given change.
-    commands.Register("hair.lod", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.lod", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         HairLodSettings lod = runtime->LodSettings();
         lod.errorPixels = args.value("error_pixels", lod.errorPixels);
@@ -1305,7 +1336,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         runtime->SetLodSettings(lod);
         return DescribeLod(runtime->LodSettings());
     });
-    commands.Register("hair.debug", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.debug", [runtime](const HairCommandRequest& request) {
         const std::string name = request.args.value("view", std::string("cluster"));
         // Step S4f: the guide view's metric (speed, strain, contact, substeps: live; file: metric_file's column), its scale
         // (the value drawn red), and a per-guide file of HairGroomCheck's (a CSV with a rank column) for an asset.
@@ -1370,7 +1401,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
             "lobe_trt, environment, direct, density, transmittance, fibre_count, scatter_global, scatter_local, vertex_density or guides");
     });
     // The density volumes. Only the fields given change.
-    commands.Register("hair.volume", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.volume", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         HairVolumeSettings volume = runtime->VolumeSettings();
         volume.enabled = args.value("enabled", volume.enabled);
@@ -1398,7 +1429,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         return DescribeVolume(runtime->VolumeSettings(), runtime->Stats().volumeStats);
     });
     // Shadow casting. Only the fields given change.
-    commands.Register("hair.shadows", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.shadows", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         HairShadowSettings shadows = runtime->ShadowSettings();
         shadows.enabled = args.value("enabled", shadows.enabled);
@@ -1417,7 +1448,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         return DescribeShadows(runtime->ShadowSettings(), runtime->Stats().shadowStats);
     });
     // Only the fields given change.
-    commands.Register("hair.render", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.render", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         HairRenderSettings render = runtime->RenderSettings();
         if (const auto path = args.find("path"); path != args.end()) {
@@ -1464,7 +1495,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         return DescribeRender(runtime->RenderSettings());
     });
     // Only the fields given change. `reset` puts every guide back on its rest pose.
-    commands.Register("hair.sim", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.sim", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         HairSimSettings sim = runtime->SimSettings();
         sim.enabled = args.value("enabled", sim.enabled);
@@ -1592,7 +1623,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
     });
     // Stage 4 M0: the fluid hair moves through, for every instance ({preset: "air" | "water", density, viscosity, buoyancy,
     // added_mass, drag: "physical" | "rate"}); the reply describes it.
-    commands.Register("hair.medium", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.medium", [runtime](const HairCommandRequest& request) {
         HairSimSettings sim = runtime->SimSettings();
         ReadMedium(request.args, sim);
         runtime->SetSimSettings(sim);
@@ -1601,7 +1632,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
     // The simulation trace: {mode: "guide", instance, rank} follows one guide (instance is its row: its place in
     // hair.stats' instance_list), {mode: "auto", speed} the first guide that ends a frame faster than `speed` m/s,
     // {mode: "off"} stops. Each call empties the trace; read it with hair.dump {buffer: "sim_trace"}.
-    commands.Register("hair.trace", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.trace", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         const std::string mode = args.value("mode", std::string("off"));
         std::uint32_t code = HAIR_SIM_TRACE_MODE_OFF;
@@ -1616,7 +1647,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
             { "header_rows", HAIR_SIM_TRACE_HEADER_ROWS }, { "point_rows", HAIR_SIM_TRACE_POINT_ROWS } };
     });
     // Simulation LOD, for testing: forces one instance's simulation level; a negative level gives it back to hair.sim.
-    commands.Register("hair.simlevel", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.simlevel", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         const auto instance = args.find("instance");
         if (instance == args.end() || !instance->is_number_unsigned()) throw std::runtime_error("hair.simlevel needs instance");
@@ -1629,7 +1660,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
     // {body: true} in the mesh space of body_entity, which they then follow; step S11d: or with {entity, bone} in that entity's (and
     // its joint's) mesh space (docs/hair.md, "Colliders"). The reply has its list this frame (its colliders, mesh fields and the
     // scene's near it).
-    commands.Register("hair.colliders", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.colliders", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         const auto instance = args.find("instance");
         if (instance == args.end() || !instance->is_number_unsigned()) throw std::runtime_error("hair.colliders needs instance");
@@ -1658,19 +1689,19 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
             { "list", index < status.listLengths.size() ? status.listLengths[index] : 0u } };
     });
     // Step S8a: hair.mesh_proxy {source, triangles}: meshes imported from now on from a file whose path contains `source` keep a
-    // collision proxy of at most `triangles` triangles (default 4096; 0 stops asking) (Extensions/MeshCollisionProxy.h).
-    commands.Register("hair.mesh_proxy", [](const br::diagnostics::ControlRequest& request) {
+    // collision proxy of at most `triangles` triangles (default 4096; 0 stops asking) (IHairSceneSource::RequestMeshProxies).
+    commands.Register("hair.mesh_proxy", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         const std::string source = args.value("source", std::string());
         if (source.empty()) throw std::runtime_error("hair.mesh_proxy needs source");
         const std::uint32_t triangles = args.value("triangles", 4096u);
-        br::extensions::RequestMeshCollisionProxies(source, triangles);
+        if (!runtime->RequestMeshProxies(source, triangles)) throw std::runtime_error("hair.mesh_proxy: the hair runtime has no scene source");
         return Json{ { "source", source }, { "triangles", triangles } };
     });
     // Step S8a: hair.mesh_collider {instance, entity, voxel (m), max_resolution, margin (m)}: the instance's mesh collider (an
     // empty entity removes it); with only `instance`, its status. The reply is the collider's status
     // (HairMeshColliderStatus): pending until the entity is found, its proxy read and its field first built.
-    commands.Register("hair.mesh_collider", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.mesh_collider", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         const auto instance = args.find("instance");
         if (instance == args.end() || !instance->is_number_unsigned()) throw std::runtime_error("hair.mesh_collider needs instance");
@@ -1709,7 +1740,7 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
     // margin, close, solve}}]}: replaces the scene's colliders (those of no instance; docs/hair.md, "Colliders"). Every instance whose
     // reach one comes within takes it into its list each frame. Without `colliders`, the status: rows, entities, fields, list
     // lengths.
-    commands.Register("hair.scene_colliders", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.scene_colliders", [runtime](const HairCommandRequest& request) {
         const Json& args = request.args;
         if (const auto list = args.find("colliders"); list != args.end()) {
             if (!list->is_array()) throw std::runtime_error("colliders must be an array");
@@ -1742,14 +1773,14 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         return Json{ { "scene_colliders", status.sceneColliders }, { "rows", status.rows }, { "entities", status.entities },
             { "fields", status.fields }, { "dropped", status.dropped }, { "lists", status.listLengths }, { "list_fields", status.listFields } };
     });
-    commands.Register("hair.capture", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.capture", [runtime](const HairCommandRequest& request) {
         const std::string path = request.args.value("path", std::string());
         if (path.empty()) throw std::runtime_error("hair.capture needs path (a .bmp file to write)");
         std::string error;
         if (!runtime->CaptureDebugView(path, error)) throw std::runtime_error(error);
         return Json{ { "path", path }, { "state", "pending" } };
     });
-    commands.Register("hair.dump", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.dump", [runtime](const HairCommandRequest& request) {
         const std::string buffer = request.args.value("buffer", std::string());
         const std::string path = request.args.value("path", std::string());
         if (path.empty()) throw std::runtime_error("hair.dump needs buffer and path (a binary file to write)");
@@ -1757,13 +1788,24 @@ void RegisterHairCommands(br::diagnostics::ControlCommandRegistry& commands, std
         if (!runtime->DumpBuffer(buffer, path, request.args.value("rows", 0u), error)) throw std::runtime_error(error);
         return Json{ { "buffer", buffer }, { "path", path }, { "state", "pending" } };
     });
-    commands.Register("hair.probe", [runtime](const br::diagnostics::ControlRequest& request) {
+    commands.Register("hair.probe", [runtime](const HairCommandRequest& request) {
         const std::string path = request.args.value("path", std::string());
         if (path.empty()) throw std::runtime_error("hair.probe needs path (a binary file to write)");
         std::string error;
         if (!runtime->CaptureProbe(path, error)) throw std::runtime_error(error);
         return Json{ { "path", path }, { "state", "pending" } };
     });
+    return registrations;
+}
+
+std::vector<org::modules::Registration> RegisterHairCommands(org::modules::IModuleHost& host, std::shared_ptr<HairRuntime> runtime)
+{
+    auto* commands = host.GetService<org::modules::ICommandService>();
+    if (!commands) {
+        spdlog::warn("Hair: the host has no command service: the hair.* commands are not registered");
+        return {};
+    }
+    return RegisterHairCommands(*commands, std::move(runtime));
 }
 
 } // namespace br::hair

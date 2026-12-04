@@ -632,11 +632,10 @@ bool HairRestGuide(uint instanceIndex, uint rank, bool fast)
     // The root's frames, as the solver's frame does; a teleport restarts the guide.
     StructuredBuffer<uint> guideStrandIndices = ResourceDescriptorHeap[HAIR_GUIDE_STRAND_INDICES];
     StructuredBuffer<HairRootBinding> rootBindings = ResourceDescriptorHeap[HAIR_ROOT_BINDINGS];
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
     StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
     const uint strandRow = guideStrandIndices[instance.guideBase + rank];
     const HairRootBinding rootBinding = rootBindings[instance.strandBase + strandRow];
-    const PerObjectBuffer object = HairSimPreviousModel(perObject[instance.perObjectIndex], simPrevious[instanceIndex]);
+    const OrgInstanceTransform object = HairSimPreviousModel(HairLoadInstanceTransform(instance.perObjectIndex), simPrevious[instanceIndex]);
     const HairRootFramePair rootFrame = HairMakeRootFramePair(instance, rootBinding, object, sim.frameNumber);
     const float scale = HairModelScale(object.model);
     const HairRootFollow follow = HairMakeRootFollow(rootBinding, rootFrame.current, scale);
@@ -652,14 +651,11 @@ bool HairRestGuide(uint instanceIndex, uint rank, bool fast)
     float4x4 previousColliderTransform = object.prevModel;
     if (instance.skinningInstanceSlot != HAIR_INVALID_INDEX && instance.attachBone != HAIR_INVALID_INDEX)
     {
-        StructuredBuffer<SkinningInstanceGPUInfo> infos =
-            ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::SkinningInstanceInfo)];
-        StructuredBuffer<HairRootSkinMatrix> bones = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::BoneTransforms)];
-        const SkinningInstanceGPUInfo info = infos[instance.skinningInstanceSlot];
+        const OrgSkinningInstanceInfo info = HairLoadSkinningInstance(instance.skinningInstanceSlot);
         if (instance.attachBone < info.boneCount)
         {
-            colliderTransform = mul(bones[info.transformOffsetMatrices + instance.attachBone], object.model);
-            previousColliderTransform = mul(bones[info.previousTransformOffsetMatrices + instance.attachBone], object.prevModel);
+            colliderTransform = mul(HairLoadBoneMatrix(info.transformOffsetMatrices + instance.attachBone), object.model);
+            previousColliderTransform = mul(HairLoadBoneMatrix(info.previousTransformOffsetMatrices + instance.attachBone), object.prevModel);
         }
     }
     if (HairTransformMoved(object.model, object.prevModel) || HairTransformMoved(colliderTransform, previousColliderTransform))

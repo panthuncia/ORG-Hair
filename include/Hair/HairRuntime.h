@@ -2,6 +2,7 @@
 
 #include "Hair/GroomBuilder.h"
 #include "Hair/HairRuntimeGPUTypes.h"
+#include "Hair/HairSceneSource.h"
 #include "Hair/ProceduralGroom.h"
 
 #include <array>
@@ -14,11 +15,9 @@
 #include <string_view>
 #include <vector>
 
-class Renderer;
-class VirtualShadowInvalidationQueue; // BasicRenderer/Extensions/VirtualShadowCasterProvider.h
 namespace org { class Buffer; }
 namespace org { class Resource; }
-namespace org::services { class BufferImage; }
+namespace org::modules { class IModuleHost; }
 
 namespace br::hair {
 
@@ -898,6 +897,16 @@ struct HairShadowStats {
     std::uint32_t invalidations = 0u;     // bounds enqueued for the shadow map this frame
     std::uint64_t totalInvalidations = 0u;
     std::uint64_t droppedInvalidations = 0u; // the queue was full, or there was none
+    // The shadow map's own, as the host reports it when the stats are read (HairRuntime::SetShadowMapInfoSource): the sun's
+    // clipmaps in use, and how many of the finest it redraws deformable casters into every frame. 0 without a source.
+    std::uint32_t sunClipmaps = 0u;
+    std::uint32_t dynamicClipmaps = 0u;
+};
+
+// What the host's shadow map reports for hair.shadows (HairShadowStats::sunClipmaps and dynamicClipmaps).
+struct HairShadowMapInfo {
+    std::uint32_t sunClipmaps = 0u;
+    std::uint32_t dynamicClipmaps = 0u;
 };
 
 // The density volumes of the last frame.
@@ -1332,12 +1341,11 @@ struct HairStats {
     std::vector<HairInstanceInfo> instanceInfo;
 };
 
-// The per-object buffer a frame binds as Builtin::PerObjectBuffer (the frame's published version): how many rows it
-// has, and their bytes on the CPU when the renderer keeps them.
+// The transform buffer a frame binds (BasicRenderer: its per-object buffer, the frame's published version): how many rows
+// it has, and their matrices on the CPU when the host keeps them (null: it does not).
 struct HairFrameObjects {
     std::uint64_t rowCount = 0u;
-    std::uint32_t rowStride = 0u;
-    std::shared_ptr<const org::services::BufferImage> image;
+    std::shared_ptr<const IHairFrameTransforms> transforms;
 };
 
 // One instance a frame works on: the select pass dispatches over its clusters.
@@ -1443,16 +1451,26 @@ struct HairFrameInputs {
     HairView mainView;
 };
 
+// Bounds of the host's shadow map that hair invalidated: a sphere hair cast its shadow in, always from a deformable caster
+// (BasicRenderer: VirtualShadowInvalidationBounds with SkinnedOrDeformable mobility, every clipmap).
+struct HairShadowInvalidation {
+    std::array<float, 3> center{};
+    float radius = 0.0f;
+};
+// Takes one invalidation; false when the host dropped it (its queue was full).
+using HairShadowInvalidationSink = std::function<bool(const HairShadowInvalidation&)>;
+
 // How the runtime writes a buffer: a hair pass's own upload, on the render thread.
 using HairUpload = std::function<void(const std::shared_ptr<org::Buffer>& buffer, std::size_t byteOffset,
     const void* data, std::size_t byteCount)>;
 
 // Groom assets and their instances. An asset is the built arrays of one groom, uploaded once into the pooled buffers.
-// An instance attaches an asset to a scene entity (found by its Components::Name); it owns nothing in GPU memory but its
+// An instance attaches an asset to a scene entity (found by name through the IHairSceneSource); it owns nothing in GPU memory but its
 // row, and borrows guide state while it is simulated (HairGuideRowStats). Assets and instances are never freed one at a
 // time: Clear drops everything.
 //
-// Threads: Initialize and Shutdown on the thread that runs Renderer::Update (the render thread in the demo).
+// Threads: Initialize and Shutdown on the thread that runs the scene source's updates (BasicRenderer: Renderer::Update, the
+// render thread in the demo).
 // UpdateFrame on the render thread, from the root-check pass's Update. Everything else from any thread.
 class HairRuntime {
 public:
@@ -1461,8 +1479,12 @@ public:
     HairRuntime(const HairRuntime&) = delete;
     HairRuntime& operator=(const HairRuntime&) = delete;
 
-    // Registers the scene hook that finds the entities of pending instances. Call once, after Renderer::Initialize.
-    void Initialize(Renderer& renderer);
+    // Takes the scene the runtime attaches to and subscribes to its updates, where it finds the entities of pending instances
+    // and colliders. Call once.
+    // host: where the runtime finds the host's services (readback, upscaler hints, device info); it must outlive the runtime.
+    // A service the host does not offer turns off what needs it, with one log line. BasicRenderer: Initialize with a
+    // BrHairSceneSource (BasicRenderer Integrations/Hair/BrHairSceneSource.h) after Renderer::Initialize.
+    void Initialize(std::shared_ptr<IHairSceneSource> scene, org::modules::IModuleHost* host);
     // Drops the hook and the GPU buffers. Call before Renderer::Cleanup.
     void Shutdown();
 
@@ -1506,6 +1528,9 @@ public:
     bool SetInstanceSolver(std::uint32_t instance, HairSolver solver, std::string& error);
     // Drops every instance and asset. The GPU buffers stay.
     void Clear();
+    // Asks the scene source to keep proxies of meshes imported from now on from a matching source
+    // (IHairSceneSource::RequestMeshProxies). False before Initialize.
+    bool RequestMeshProxies(std::string sourcePathPart, std::uint32_t maxTriangles);
 
     // Off by default. While on, every few frames `rootsPerInstance` roots of each active instance are read back and
     // compared (HairSelfCheckStatus); each comparison is logged.
@@ -1524,11 +1549,13 @@ public:
     // The shadow casting controls take effect in the next frame. Values out of range are clamped.
     void SetShadowSettings(const HairShadowSettings& settings);
     HairShadowSettings ShadowSettings() const;
-    // The shadow map's side, for HairExtension as its caster provider: the queue invalidated bounds go to (null: this
-    // graph has no shadow map to draw into), and the distance within which the shadow map should redraw deformable
-    // casters every frame (0: no request).
-    void SetShadowInvalidationQueue(std::shared_ptr<VirtualShadowInvalidationQueue> queue);
+    // The shadow map's side, for the host's caster adapter (HairExtension::SetShadowInvalidationSink): where invalidated
+    // bounds go (null: this graph has no shadow map to draw into), and the distance within which the shadow map should
+    // redraw deformable casters every frame (0: no request).
+    void SetShadowInvalidationSink(HairShadowInvalidationSink sink);
     float RequestedDynamicShadowRadius() const;
+    // The host's shadow map counts Stats reports (HairShadowStats::sunClipmaps); null removes it. Any thread.
+    void SetShadowMapInfoSource(std::function<HairShadowMapInfo()> source);
     // Called every frame by a shadow pass of a graph that has a shadow map: hair casts shadows only while one does.
     void NoteShadowPasses(std::uint64_t frameNumber);
     void SetDebugView(HairDebugView view);

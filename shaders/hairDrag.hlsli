@@ -3,11 +3,11 @@
 
 // Stage 4 M0 (docs/hair.md, "Physical drag and media (M0)"): physical drag on the guides' points and the air they move
 // through, for the simulate pass (hairSimulate.hlsl, step 2r). The arithmetic the CPU's tests share is Hair/HairDragShared.h;
-// HairDragRelaxedStep is HairRodCpu.h's of the same name. The air's velocity is the ProceduralWind plugin's field where that
-// plugin is in the graph and blowing (read through the renderer's consumer-neutral view, include/dynamicWindShared.hlsli,
-// and the frame state it publishes by name: the hair plugin does not link it), and hair.sim's wind otherwise.
+// HairDragRelaxedStep is HairRodCpu.h's of the same name. The air's velocity is the host's wind field where the host has one
+// (the optional hair.wind.v1 interface, HAIR_HOST_HAS_WIND; in BasicRenderer the ProceduralWind plugin's field) and it is in
+// the frame and blowing, and hair.sim's wind otherwise.
 
-#include "include/dynamicWindShared.hlsli"
+#include "HairShaders/interfaces/hairWind.v1.hlsli"
 #include "Hair/HairDragShared.h"
 
 // A point's move over a substep of h seconds from its last move `step`, the air's velocity `air`, the strand's direction
@@ -68,27 +68,30 @@ float3 HairWind(HairSimFrameGPU sim, float3 position, float time)
     return sim.wind * (1.0f + sim.gustAmplitude * gust);
 }
 
-// Where a guide's air comes from this frame: the ProceduralWind field (its frame state, read once a guide) or hair.sim's wind.
+// Where a guide's air comes from this frame: the host's wind field (its frame state, read once a guide) or hair.sim's wind.
 struct HairAirSource
 {
     bool procedural;
-    DynamicWindFrameGPU frame;
-    float gustPhase; // the instance's gust phase, as a foliage instance's (DynamicWindGust)
+#if defined(HAIR_HOST_HAS_WIND)
+    HairWindFrame frame;
+#endif
+    float gustPhase; // the instance's gust phase (HairWindPhase), as a foliage instance's
 };
 
-// frameIndex: the descriptor of Builtin::DynamicWind::FrameState, HAIR_INVALID_INDEX when the plugin is not in the graph.
+// frameIndex: the descriptor of the wind field's frame state, HAIR_INVALID_INDEX when the field is not in the frame.
 HairAirSource HairMakeAirSource(HairSimFrameGPU sim, uint frameIndex, uint instanceIndex)
 {
     HairAirSource source = (HairAirSource)0;
     source.procedural = false;
+#if defined(HAIR_HOST_HAS_WIND)
     if (sim.windSource == HAIR_WIND_SOURCE_PROCEDURAL && frameIndex != HAIR_INVALID_INDEX)
     {
-        StructuredBuffer<DynamicWindFrameGPU> frames = ResourceDescriptorHeap[frameIndex];
-        source.frame = frames[0];
-        // Blowing: the plugin's runtime strength above 0 (foliage does not move at 0 either).
-        source.procedural = source.frame.strength > 0.0f;
+        source.frame = HairWindLoadFrame(frameIndex);
+        // Blowing: the field's runtime strength above 0 (foliage does not move at 0 either).
+        source.procedural = HairWindFrameStrength(source.frame) > 0.0f;
     }
-    source.gustPhase = DynamicWindPhase(instanceIndex ^ 0x68bc21ebu);
+    source.gustPhase = HairWindPhase(instanceIndex ^ 0x68bc21ebu);
+#endif
     return source;
 }
 
@@ -96,12 +99,13 @@ HairAirSource HairMakeAirSource(HairSimFrameGPU sim, uint frameIndex, uint insta
 // frame (the field's clock: its previous frame's time to this one's).
 float3 HairAirVelocity(HairSimFrameGPU sim, HairAirSource source, float3 position, float time, float frameShare)
 {
+#if defined(HAIR_HOST_HAS_WIND)
     if (source.procedural)
     {
-        const float windTime = lerp(source.frame.previousTime, source.frame.currentTime, frameShare);
-        return DynamicWindSampleRenderer(position, source.frame) * (source.frame.strength * sim.proceduralWindSpeed) *
-            DynamicWindGust(windTime, source.frame.gustStrength, source.gustPhase);
+        return HairWindSampleVelocity(position, source.frame) * (HairWindFrameStrength(source.frame) * sim.proceduralWindSpeed) *
+            HairWindGust(source.frame, frameShare, source.gustPhase);
     }
+#endif
     return HairWind(sim, position, time);
 }
 

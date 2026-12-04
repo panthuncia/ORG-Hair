@@ -4,8 +4,7 @@
 
 #include "HairShaders/hairCommon.hlsli"
 #include "HairShaders/hairVolume.hlsli"
-#include "fullscreenVS.hlsli"
-#include "include/debugPayload.hlsli"
+#include "HairShaders/hairFullscreen.hlsl"
 
 // HairDebugOverlayPass::Record.
 #define HAIR_VISIBILITY UintRootConstant0        // Texture2D<uint64_t>
@@ -30,6 +29,20 @@
 #define HAIR_GUIDE_METRIC_KIND UintRootConstant19 // HAIR_GUIDE_METRIC_*
 #define HAIR_GUIDE_METRIC_SCALE asfloat(UintRootConstant20) // the value drawn red
 
+// A colour for a number: the hash and the byte channels of BasicRenderer's HashToColor (debugPayload.hlsli).
+float3 HairHashToColor(uint v)
+{
+    uint h = v;
+    h = ((h >> 16) ^ h) * 0x45d9f3b;
+    h = ((h >> 16) ^ h) * 0x45d9f3b;
+    h = (h >> 16) ^ h;
+    return float3(
+        float((h >> 0) & 0xFF) / 255.0,
+        float((h >> 8) & 0xFF) / 255.0,
+        float((h >> 16) & 0xFF) / 255.0
+    );
+}
+
 // The density view looks through at most this many volumes, and this many voxels of each.
 #define HAIR_DENSITY_VIEW_VOLUMES 128u
 #define HAIR_DENSITY_VIEW_STEPS 192u
@@ -39,7 +52,7 @@
 // Blue where the ray meets the scalp shell.
 float4 HairDensityView(float2 uv)
 {
-    const Camera camera = HairLoadMainCamera();
+    const OrgCamera camera = HairLoadMainCamera();
     float4 viewPoint = mul(float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, 0.5f, 1.0f), camera.projectionInverse);
     viewPoint.xyz /= viewPoint.w;
     const float3 direction = normalize(mul(float4(viewPoint.xyz, 0.0f), camera.viewInverse).xyz);
@@ -86,7 +99,7 @@ float4 HairDensityView(float2 uv)
     return float4(scalp ? float3(0.3f * level, 0.3f * level, max(level, 0.5f)) : level.xxx, 1.0f);
 }
 
-float4 HairDebugOverlayPS(FULLSCREEN_VS_OUTPUT input) : SV_Target
+float4 HairDebugOverlayPS(HairFullscreenVSOutput input) : SV_Target
 {
     // The target is at render resolution and the presentation colour at output resolution: nearest pixel.
     const float2 uv = input.position.xy / float2((float)HAIR_OUTPUT_WIDTH, (float)HAIR_OUTPUT_HEIGHT);
@@ -151,7 +164,7 @@ float4 HairDebugOverlayPS(FULLSCREEN_VS_OUTPUT input) : SV_Target
     float3 color = float3(1.0f, 1.0f, 1.0f);
     if (HAIR_DEBUG_VIEW == HAIR_DEBUG_VIEW_CLUSTER)
     {
-        color = max(HashToColor(visible.instanceIndex * 0x9E3779B9u + visible.clusterIndex + 1u), 0.2f.xxx);
+        color = max(HairHashToColor(visible.instanceIndex * 0x9E3779B9u + visible.clusterIndex + 1u), 0.2f.xxx);
     }
     else if (HAIR_DEBUG_VIEW == HAIR_DEBUG_VIEW_DETAIL)
     {
@@ -159,7 +172,7 @@ float4 HairDebugOverlayPS(FULLSCREEN_VS_OUTPUT input) : SV_Target
     }
     else if (HAIR_DEBUG_VIEW == HAIR_DEBUG_VIEW_STRAND)
     {
-        color = max(HashToColor((visible.instanceIndex * 0x9E3779B9u + visible.clusterIndex) * 64u + strandIndex + 1u),
+        color = max(HairHashToColor((visible.instanceIndex * 0x9E3779B9u + visible.clusterIndex) * 64u + strandIndex + 1u),
             0.2f.xxx);
     }
     else if (HAIR_DEBUG_VIEW == HAIR_DEBUG_VIEW_RANK)
@@ -207,7 +220,7 @@ float4 HairDebugOverlayPS(FULLSCREEN_VS_OUTPUT input) : SV_Target
     else if (HAIR_DEBUG_VIEW == HAIR_DEBUG_VIEW_VERTEX_LEVEL)
     {
         // Hue by drawn level; darker as the geomorph nears the level below. Odd segments are dimmed to show the vertices.
-        color = max(HashToColor(visible.vertexLevel + 101u), 0.25f.xxx) * (1.0f - 0.5f * visible.geomorph);
+        color = max(HairHashToColor(visible.vertexLevel + 101u), 0.25f.xxx) * (1.0f - 0.5f * visible.geomorph);
         color *= (segmentIndex & 1u) != 0u ? 0.6f : 1.0f;
     }
     return float4(color, 1.0f);

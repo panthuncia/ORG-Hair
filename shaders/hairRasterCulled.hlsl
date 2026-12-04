@@ -126,7 +126,7 @@ bool HairLoadRasterSegment(uint row, HairFrameGPU frame, uint visibleClusterCoun
     StructuredBuffer<HairPoolVertex> poolVertices = ResourceDescriptorHeap[HAIR_POOL_VERTICES];
     const HairPoolVertex start = poolVertices[row];
     const HairPoolVertex end = poolVertices[row + 1u];
-    const Camera camera = HairLoadMainCamera();
+    const OrgCamera camera = HairLoadMainCamera();
     float4 clip0 = mul(float4(start.position, 1.0f), camera.viewProjection);
     float4 clip1 = mul(float4(end.position, 1.0f), camera.viewProjection);
     float width0 = start.width;
@@ -640,12 +640,10 @@ void HairOcclusionInitCS(uint3 groupId : SV_GroupID, uint3 dispatchThreadId : SV
     {
         return;
     }
-    Texture2D<uint64_t> opaqueVisibility =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PrimaryCamera::VisibilityTexture)];
     RWTexture2D<uint64_t> occlusion = ResourceDescriptorHeap[HAIR_OCCLUSION];
     RWTexture2D<uint> splitGuess = ResourceDescriptorHeap[HAIR_SPLIT_GUESS];
     // The opaque buffer's "nothing" is all ones: clamped, so that no real depth reaches it.
-    const uint hiddenBits = min(HairVisKeyDepthBits(opaqueVisibility[pixel]), HAIR_DEPTH_BITS_FAR);
+    const uint hiddenBits = min(HairVisKeyDepthBits(HairLoadOpaqueKey(pixel)), HAIR_DEPTH_BITS_FAR);
     const uint splitBits = (frameState[0].rasterFlags & HAIR_RASTER_FLAG_OCCLUDE_SATURATED) != 0u ? (splitGuess[pixel] & HAIR_DEPTH_BITS_FAR) : HAIR_DEPTH_BITS_FAR;
     occlusion[pixel] = ((uint64_t)hiddenBits << 32u) | (uint64_t)splitBits;
 }

@@ -36,7 +36,7 @@
 #define HAIR_COLLIDER_LISTS UintRootConstant19   // StructuredBuffer<uint>: the instances' collider lists (step S11d)
 #define HAIR_MESH_COLLIDERS UintRootConstant13      // StructuredBuffer<HairMeshColliderGPU>
 #define HAIR_MESH_FIELDS UintRootConstant14         // StructuredBuffer<uint2>: the mesh colliders' fields
-#define HAIR_WIND_FRAME UintRootConstant15          // StructuredBuffer<DynamicWindFrameGPU>; HAIR_INVALID_INDEX: not in the graph
+#define HAIR_WIND_FRAME UintRootConstant15          // the host wind field's frame state (hair.wind.v1); HAIR_INVALID_INDEX: not in the graph
 // Stage 4 M3's orientation splat (HairGridSplatCS):
 #define HAIR_GUIDE_ROD_REST UintRootConstant18      // StructuredBuffer<HairGuideRodRest>: `mass` holds the row's fibre alignment on the GPU
 
@@ -82,12 +82,11 @@ void HairGridSplatCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex
         return;
     }
     StructuredBuffer<HairSimFrameGPU> simFrame = ResourceDescriptorHeap[HAIR_SIM_FRAME];
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
     StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
     RWStructuredBuffer<HairGridStateGPU> gridStates = ResourceDescriptorHeap[HAIR_GRID_STATE];
     const HairSimFrameGPU sim = simFrame[0];
     // The grid's place this frame: the simulate pass's transform of the entity, the groom's centre through it.
-    const PerObjectBuffer object = HairSimPreviousModel(perObject[instance.perObjectIndex], simPrevious[instanceIndex]);
+    const OrgInstanceTransform object = HairSimPreviousModel(HairLoadInstanceTransform(instance.perObjectIndex), simPrevious[instanceIndex]);
     const float3 reference = HairGridReferenceVelocity(object.model, object.prevModel, sim.gridFrameSeconds);
     const float3 origin = HairGridOrigin(mul(float4(instance.gridCentre, 1.0f), object.model).xyz, instance.gridVoxel, instance.gridResolution);
     if (rank == 0u)
@@ -204,9 +203,8 @@ void HairGridMeasureCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupInd
     float3 reference = float3(0.0f, 0.0f, 0.0f);
     if (airField)
     {
-        StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
         StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
-        const PerObjectBuffer object = HairSimPreviousModel(perObject[instance.perObjectIndex], simPrevious[instanceIndex]);
+        const OrgInstanceTransform object = HairSimPreviousModel(HairLoadInstanceTransform(instance.perObjectIndex), simPrevious[instanceIndex]);
         reference = HairGridReferenceVelocity(object.model, object.prevModel, sim.gridFrameSeconds);
     }
     uint occupied = 0u;
@@ -279,7 +277,6 @@ void HairGridAirCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
     RWStructuredBuffer<uint> grid = ResourceDescriptorHeap[HAIR_SIM_GRID];
     RWStructuredBuffer<HairGridStateGPU> gridStates = ResourceDescriptorHeap[HAIR_GRID_STATE];
     RWStructuredBuffer<float> gridAir = ResourceDescriptorHeap[HAIR_GRID_AIR];
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
     StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
     const HairSimGroup group = simGroups[HAIR_SIM_GROUP_FIRST + groupId.x];
     const uint instanceIndex = group.instanceIndex;
@@ -293,7 +290,7 @@ void HairGridAirCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
     const uint resolution = instance.gridResolution;
     const float voxel = instance.gridVoxel;
     const float3 origin = gridStates[instanceIndex].origin;
-    const PerObjectBuffer object = HairSimPreviousModel(perObject[instance.perObjectIndex], simPrevious[instanceIndex]);
+    const OrgInstanceTransform object = HairSimPreviousModel(HairLoadInstanceTransform(instance.perObjectIndex), simPrevious[instanceIndex]);
     const float3 reference = HairGridReferenceVelocity(object.model, object.prevModel, sim.gridFrameSeconds);
     // The air's sink a fibre volume unit gives: L nu, L the fibre length a cubic metre holds (a unit is 1 / gridMassScale metres
     // of fibre in groom space, times the entity's scale), with the artist's scale.

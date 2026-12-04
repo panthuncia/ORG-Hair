@@ -4,27 +4,28 @@
 // What the select, evaluate, raster and debug shaders share: the main view's camera, how a strand follows its root,
 // point decoding and the hair visibility key (HairRuntimeGPUTypes.h documents its bits).
 
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
+// The module shader ABI (root constants, descriptor-index table, samplers) and the scene contracts' shapes come from
+// ORGModuleServices; the host's camera and frame come through the hair.view.v1 interface.
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "ORGModuleServices/Modules/orgSceneContracts.hlsli"
 #include "HairShaders/hairStructs.hlsli"
+#include "HairShaders/interfaces/hairView.v1.hlsli"
 
 // The main view: the camera the opaque visibility buffer was rasterized with.
-Camera HairLoadMainCamera()
+OrgCamera HairLoadMainCamera()
 {
-    ConstantBuffer<PerFrameBuffer> perFrame = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerFrameBuffer)];
-    StructuredBuffer<Camera> cameras = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::CameraBuffer)];
-    return cameras[perFrame.mainCameraIndex];
+    return HairLoadCamera();
 }
 
 // Pixels a metre covers at linear view depth 1, down the screen: the projection CLod's error threshold uses
 // (ViewManager's ComputeErrorOverDistanceThreshold). Divide by the depth.
-float HairPixelsPerMetreAtUnitDepth(Camera camera, float screenHeight)
+float HairPixelsPerMetreAtUnitDepth(OrgCamera camera, float screenHeight)
 {
     return camera.projection[1][1] * 0.5f * screenHeight;
 }
 
 // Linear view depth, positive in front of the camera: the depth the visibility buffers store.
-float HairViewDepth(Camera camera, float3 worldPosition)
+float HairViewDepth(OrgCamera camera, float3 worldPosition)
 {
     return -mul(float4(worldPosition, 1.0f), camera.view).z;
 }
@@ -200,6 +201,19 @@ uint HairVisKeyDepthBits(uint64_t key)
 uint64_t HairPackVisKey(uint depthBits, uint segmentId)
 {
     return ((uint64_t)depthBits << HAIR_VIS_DEPTH_SHIFT) | (uint64_t)segmentId;
+}
+
+// The host's opaque visibility key at a pixel (HairIn::OpaqueVisibility, a Texture2D<uint64_t> whose keys carry the depth
+// as hair's do), or the empty key, all ones, when the host binds none: then nothing opaque hides hair.
+uint64_t HairLoadOpaqueKey(uint2 pixel)
+{
+    const uint opaqueVisibilityIndex = OptionalResourceDescriptorIndex(HairIn::OpaqueVisibility);
+    if (opaqueVisibilityIndex == 0xFFFFFFFFu)
+    {
+        return 0xFFFFFFFFFFFFFFFFull;
+    }
+    Texture2D<uint64_t> opaqueVisibility = ResourceDescriptorHeap[opaqueVisibilityIndex];
+    return opaqueVisibility[pixel];
 }
 
 #endif // HAIR_COMMON_HLSLI

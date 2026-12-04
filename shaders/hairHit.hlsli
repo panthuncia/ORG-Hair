@@ -27,7 +27,7 @@ struct HairHit
                             // width over the footprint's, which is at least a pixel
 };
 
-HairHit HairReconstructHit(uint2 pixel, uint64_t key, Camera camera)
+HairHit HairReconstructHit(uint2 pixel, uint64_t key, OrgCamera camera)
 {
     HairHit hit;
     uint visibleIndex;

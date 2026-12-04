@@ -2,43 +2,127 @@
 
 #include "Hair/HairRuntime.h"
 
-#include <BasicRenderer/Extensions/RenderGraphExtensionRegistration.h>
-#include <BasicRenderer/Extensions/VirtualShadowCasterProvider.h>
+#include "Render/RenderGraph/ModuleBindings.h"
+#include "Render/RenderGraph/RenderGraphExtension.h"
 
+#include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <memory>
+#include <string_view>
 #include <vector>
+
+namespace org { class Buffer; }
+namespace org { class PixelBuffer; }
+namespace org { class RenderGraph; }
+namespace org { struct IHostExecutionData; }
+namespace org::modules { class IModuleHost; }
 
 namespace br::hair {
 
 // Step S14a: the compute queue the extension makes for the passes before culling when hair.sim {async} is on.
 inline constexpr const char* kHairAsyncQueueName = "Hair.Async";
 
-// The hair passes of a frame graph. Register it in the Visibility epoch (PipelineRecipe::AddExtension). It adds
-// Hair::Select, Hair::RootCheck, Hair::Simulate, Hair::GuideLevels and Hair::Evaluate before culling, Hair::Raster once
-// the opaque visibility buffer is complete, Hair::Resolve and Hair::Probe after material evaluation, and the debug view
-// Hair::DebugOverlay, which it gives to the Overlay epoch.
-//
-// It is also a caster of the sun's virtual shadow map (IVirtualShadowCasterProvider): in a graph that has one it gives
-// the shadow map Hair::ShadowSelect, Hair::ShadowEvaluate and Hair::ShadowRaster, which draw hair into the pages the
-// frame draws (hairShadow.hlsl). The provider reaches the sun's clipmaps only: hair is in no spot or point light's faces.
-class HairExtension final : public org::IRenderGraphExtension, public IVirtualShadowCasterProvider {
+// The resources hair imports from its host by logical name (HairExtension::GetManifest). A host binds them in the
+// ModuleBindings it registers the extension with (BasicRenderer: Integrations/Hair/BrHairBindings.h).
+inline constexpr const char* kHairOpaqueVisibility = "HairIn::OpaqueVisibility"; // optional: the opaque visibility buffer (Texture2D<uint64_t>)
+inline constexpr const char* kHairSceneColor = "HairIn::SceneColor";             // the lit scene colour the layered path blends over
+inline constexpr const char* kHairSceneMotion = "HairIn::SceneMotion";           // the motion vectors the layered path writes
+inline constexpr const char* kHairProjectedDepth = "HairIn::ProjectedDepth";     // the projected depth the layered path writes
+inline constexpr const char* kHairPresentation = "HairIn::Presentation";         // the presented colour the debug view draws over
+// Optional: a dynamic wind field's frame state and the two slices it names (read through hair.wind.v1, when the host has it).
+inline constexpr const char* kHairWindFrameState = "HairIn::WindFrameState";
+inline constexpr const char* kHairWindFieldSlice0 = "HairIn::WindFieldSlice0";
+inline constexpr const char* kHairWindFieldSlice1 = "HairIn::WindFieldSlice1";
+
+// The shader interfaces hair's passes include (org::modules::IShaderInterfaceService). The host implements each.
+inline constexpr std::string_view kHairViewInterface = "hair.view.v1";
+inline constexpr std::string_view kHairSceneInterface = "hair.scene.v1";
+inline constexpr std::string_view kHairLightingInterface = "hair.lighting.v1";
+inline constexpr std::string_view kHairSurfaceWriteInterface = "hair.surface.write.v1";
+inline constexpr std::string_view kHairSurfaceReadInterface = "hair.surface.read.v1";
+inline constexpr std::string_view kHairShadowCasterInterface = "hair.shadowcaster.v1";
+inline constexpr std::string_view kHairWindInterface = "hair.wind.v1";
+
+// What a frame's host data tells hair's passes beyond its own state, read on the render thread.
+struct HairHostFrame {
+    std::uint64_t frameNumber = 0u;
+    std::uint32_t outputWidth = 0u;  // the debug overlay's target
+    std::uint32_t outputHeight = 0u;
+    bool imageBasedLighting = false; // the frame lights with its environment (the shade pass's HAIR_SHADE_FLAG_ENVIRONMENT)
+};
+
+// Reads the host's per-frame data (org::UpdateExecutionContext::hostData, org::PassPrepareContext::preparationData) for hair.
+// BasicRenderer's reads its UpdateContext (BasicRenderer Integrations/Hair/BrHairExtension.h).
+class IHairFrameSource {
 public:
-    explicit HairExtension(std::shared_ptr<HairRuntime> runtime);
+    virtual ~IHairFrameSource() = default;
+    // The frame's values. False when hostData carries none.
+    virtual bool ReadFrame(const org::IHostExecutionData* hostData, HairHostFrame& out) const = 0;
+    // What HairRuntime::UpdateFrame takes: the frame, the render size, the main view and the transform rows. False when
+    // hostData carries none.
+    virtual bool ReadFrameInputs(const org::IHostExecutionData* hostData, HairFrameInputs& out) const = 0;
+};
+
+// The host's virtual shadow map as hair's shadow passes draw into it (BasicRenderer: VirtualShadowCasterBuildContext).
+struct HairShadowTargets {
+    std::shared_ptr<org::PixelBuffer> pageTable;
+    std::shared_ptr<org::PixelBuffer> staticPhysicalPages;
+    std::shared_ptr<org::PixelBuffer> dynamicPhysicalPages;
+    std::shared_ptr<org::Buffer> clipmapInfo;
+    std::shared_ptr<org::Buffer> compactShadowCameras;
+    std::shared_ptr<org::Buffer> staticActiveBlockMetadata;
+    std::shared_ptr<org::Buffer> dynamicActiveBlockMetadata;
+    std::shared_ptr<org::Buffer> statistics;
+};
+
+struct HairExtensionDesc {
+    // The staged hair shader directory (the one holding hairSimulate.hlsl), registered as the "HairShaders/" shader root.
+    // Empty: no root is registered, and the host resolves "HairShaders/" itself.
+    std::filesystem::path shaderDirectory;
+    // The host's per-frame data. Without it nothing updates and nothing records.
+    std::shared_ptr<const IHairFrameSource> frames;
+};
+
+// The hair passes of a frame graph, as a module (docs/hair.md). It names its host's resources by logical name
+// (kHairOpaqueVisibility and the rest, GetManifest), places its passes against symbolic anchors (vis.before-culling,
+// shading.after-lighting, ...) and epochs (visibility, shading, overlay), and gets every host service from the
+// org::modules::IModuleHost it is given. It adds Hair::Select, Hair::RootCheck, Hair::Simulate, Hair::GuideLevels and
+// Hair::Evaluate before culling, Hair::Raster once the opaque visibility buffer is complete, Hair::Resolve and Hair::Probe
+// after material evaluation, the layered path's passes in the shading epoch and the debug view Hair::DebugOverlay in the
+// overlay epoch.
+//
+// It can cast into the host's virtual shadow map (the sun's clipmaps): a host adapter (BasicRenderer: BrHairExtension)
+// forwards its shadow map to GatherShadowRasterPasses, SetShadowInvalidationSink and RequestedDynamicShadowRadius.
+class HairExtension : public org::IRenderGraphExtension {
+public:
+    // host: must outlive the extension. A service it lacks turns off what needs it, with one log line.
+    HairExtension(std::shared_ptr<HairRuntime> runtime, org::modules::IModuleHost* host, HairExtensionDesc desc);
     // What the shade pass needs of the shadow map that no name reaches: its cached pages (src/HairExtension.cpp).
     // Filled when the shadow map gathers hair's passes; the shade pass reads it when it declares.
     struct ShadowMap;
+    // Hair's context for its passes (src/HairExtension.cpp).
+    struct PassHost;
+
+    const org::ModuleManifest* GetManifest() const override { return &m_manifest; }
     void Initialize(org::RenderGraph& rg) override;
     void GatherStructuralPasses(org::RenderGraph& rg, std::vector<org::ExternalPassDesc>& out) override;
 
-    std::string_view GetVirtualShadowCasterProviderId() const noexcept override { return "Hair"; }
-    float GetRequestedDynamicShadowRadius() const override;
-    void OnVirtualShadowCasterRegistered(const std::shared_ptr<VirtualShadowInvalidationQueue>& queue) override;
-    void GatherVirtualShadowPreparationPasses(const VirtualShadowCasterBuildContext& context, VirtualShadowPassBuilder& builder) override;
-    void GatherVirtualShadowRasterPasses(const VirtualShadowCasterBuildContext& context, VirtualShadowPassBuilder& builder) override;
+    // For the host's shadow caster adapter. The distance within which the shadow map should redraw hair every frame (0: no
+    // request).
+    float RequestedDynamicShadowRadius() const;
+    // Where hair's invalidated bounds go (null: no shadow map).
+    void SetShadowInvalidationSink(HairShadowInvalidationSink sink);
+    // Once the shadow map knows the pages it draws this frame: hair's passes that select against them, evaluate what was
+    // kept and draw it, in order, each given to `add`.
+    void GatherShadowRasterPasses(const HairShadowTargets& targets, const std::function<void(org::ExternalPassDesc)>& add);
 
 private:
     std::shared_ptr<HairRuntime> m_runtime;
     std::shared_ptr<ShadowMap> m_shadowMap;
+    std::shared_ptr<const PassHost> m_host;
+    org::ModuleManifest m_manifest;
+    org::RenderGraph* m_graph = nullptr; // the graph this instance belongs to (Initialize), for the shadow passes
 };
 
 } // namespace br::hair

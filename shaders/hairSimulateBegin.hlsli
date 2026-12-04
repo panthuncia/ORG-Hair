@@ -97,7 +97,6 @@
     StructuredBuffer<HairPackedPoint> points = ResourceDescriptorHeap[HAIR_POINTS];
     StructuredBuffer<uint> guideStrandIndices = ResourceDescriptorHeap[HAIR_GUIDE_STRAND_INDICES];
     StructuredBuffer<HairSimFrameGPU> simFrame = ResourceDescriptorHeap[HAIR_SIM_FRAME];
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
     RWStructuredBuffer<uint> metrics = ResourceDescriptorHeap[HAIR_SIM_METRICS];
 
     const HairSimFrameGPU sim = simFrame[0];
@@ -127,7 +126,7 @@
 
     const HairRootBinding rootBinding = rootBindings[instance.strandBase + strandRow];
     StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
-    const PerObjectBuffer object = HairSimPreviousModel(perObject[instance.perObjectIndex], simPrevious[instanceIndex]);
+    const OrgInstanceTransform object = HairSimPreviousModel(HairLoadInstanceTransform(instance.perObjectIndex), simPrevious[instanceIndex]);
     const HairRootFramePair rootFrame = HairMakeRootFramePair(instance, rootBinding, object, sim.frameNumber);
     const float scale = HairModelScale(object.model);
     const HairRootFollow follow = HairMakeRootFollow(rootBinding, rootFrame.current, scale);
@@ -521,15 +520,11 @@
     float4x4 previousColliderTransform = object.prevModel;
     if (instance.skinningInstanceSlot != HAIR_INVALID_INDEX && instance.attachBone != HAIR_INVALID_INDEX)
     {
-        StructuredBuffer<SkinningInstanceGPUInfo> infos =
-            ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::SkinningInstanceInfo)];
-        StructuredBuffer<HairSkinMatrix> bones =
-            ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::BoneTransforms)];
-        const SkinningInstanceGPUInfo info = infos[instance.skinningInstanceSlot];
+        const OrgSkinningInstanceInfo info = HairLoadSkinningInstance(instance.skinningInstanceSlot);
         if (instance.attachBone < info.boneCount)
         {
-            colliderTransform = mul(bones[info.transformOffsetMatrices + instance.attachBone], object.model);
-            previousColliderTransform = mul(bones[info.previousTransformOffsetMatrices + instance.attachBone], object.prevModel);
+            colliderTransform = mul(HairLoadBoneMatrix(info.transformOffsetMatrices + instance.attachBone), object.model);
+            previousColliderTransform = mul(HairLoadBoneMatrix(info.previousTransformOffsetMatrices + instance.attachBone), object.prevModel);
         }
     }
     // The rigid pose within the frame (step S4d's pose path; since step S4e the only path): the head's, from the frame's previous

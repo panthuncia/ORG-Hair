@@ -16,23 +16,15 @@
 #include "Hair/HairMeshField.h"
 #include "Hair/HairMeshFieldShared.h"
 
-#include <BasicRenderer/Assets/Geometry/MeshInstance.h>
-#include <BasicRenderer/Extensions/MeshCollisionProxy.h>
-#include <BasicRenderer/Extensions/RenderDeviceAccess.h>
-#include <BasicRenderer/Diagnostics/ReadbackCaptures.h>
-#include <BasicRenderer/Extensions/SceneEntityRenderState.h>
-#include <BasicRenderer/Extensions/UpscalerReactiveMask.h>
-#include <BasicRenderer/Extensions/VirtualShadowCasterProvider.h>
-#include <BasicRenderer/Renderer.h>
-#include <BasicRenderer/Scene/Animation/Skeleton.h>
-#include <BasicRenderer/Scene/Components.h>
-#include <BasicRenderer/Scene/Scene.h>
+#include "Hair/HairSceneSource.h"
 
-#include <ORGModuleServices/BufferImage.h>
-#include <rhi_interop_dx12.h>
+// Scene access goes through IHairSceneSource only; these are the render side's (device, readback, upscaler, shadow map).
+#include <ORGModuleServices/Modules/DeviceInfoService.h>
+#include <ORGModuleServices/Modules/ModuleHost.h>
+#include <ORGModuleServices/Modules/ReadbackService.h>
+#include <ORGModuleServices/Modules/UpscalerHintsService.h>
 
 #include <DirectXMath.h>
-#include <flecs.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -152,8 +144,8 @@ struct MeshField {
     HairMeshColliderRequest request;
     std::uint32_t row = HAIR_INVALID_INDEX;
     std::uint64_t sceneID = 0u;
-    std::shared_ptr<Skeleton> skeleton;         // its entity's pose, when its meshes are skinned
-    std::shared_ptr<const MeshFieldMesh> mesh;  // every proxy of the entity's meshes, merged
+    std::shared_ptr<const IHairSkeleton> skeleton; // its entity's pose, when its meshes are skinned
+    std::shared_ptr<const MeshFieldMesh> mesh;     // every proxy of the entity's meshes, merged
     std::uint32_t sourceTriangles = 0u;
     std::string error;                          // set: failed
     std::uint32_t vertexBase = HAIR_INVALID_INDEX;
@@ -184,7 +176,7 @@ struct MeshField {
 struct SceneCollider {
     HairSceneColliderRequest request;
     std::uint64_t sceneID = 0u;
-    std::shared_ptr<Skeleton> skeleton;
+    std::shared_ptr<const IHairSkeleton> skeleton;
     std::shared_ptr<MeshField> field;
     std::string error;
     Float3 lastLow{};
@@ -238,7 +230,7 @@ struct Instance {
     HairInstanceInfo info;
     std::uint64_t stableSceneID = 0u;
     std::uint32_t attachBone = HAIR_INVALID_INDEX;
-    std::shared_ptr<Skeleton> skeleton; // the entity's pose instance, in Bone and PerRoot mode
+    std::shared_ptr<const IHairSkeleton> skeleton; // the entity's pose instance, in Bone and PerRoot mode
     // Its rows of guide state while it holds any (HairGuideRowStats): simulated, or keeping the shape it stopped with.
     std::uint32_t guideRowBase = HAIR_INVALID_INDEX;
     std::uint32_t guideRowCount = 0u;
@@ -569,14 +561,12 @@ bool AirFieldWanted(const HairSimSettings& sim, std::uint32_t tier)
 
 // Step S16d: the team kernel's thread groups the GPU holds at once. The kernel's footprint (128 threads at 255 registers, 31 KiB of group
 // memory) gives 2 groups an SM (64 Ki registers an SM; S16a), times the SMs: D3D12's TotalLaneCount over 128 lanes an SM (NVIDIA since Ampere;
-// 36 SMs, 72 groups, on the GB206 measured in S16c). 64 when the device does not say (not D3D12).
-std::uint32_t DeviceTeamResidentGroups()
+// 36 SMs, 72 groups, on the GB206 measured in S16c). 64 when the device does not say (not D3D12, or no device info service).
+std::uint32_t DeviceTeamResidentGroups(const org::modules::IDeviceInfoService* deviceInfo)
 {
-    if (ID3D12Device* device = rhi::dx12::get_device(br::extensions::GetRenderDevice())) {
-        D3D12_FEATURE_DATA_D3D12_OPTIONS1 options{};
-        if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options, sizeof(options))) && options.TotalLaneCount >= 128u) {
-            return 2u * (options.TotalLaneCount / 128u);
-        }
+    if (deviceInfo) {
+        const std::uint32_t totalLanes = deviceInfo->GetDeviceInfo().totalLaneCount;
+        if (totalLanes >= 128u) return 2u * (totalLanes / 128u);
     }
     return 64u;
 }
@@ -629,35 +619,28 @@ float OnScreenExtent(const HairFrameInputs& inputs, const Float3& center, float 
     return (std::max)(radius * view.projectionScaleY / depth * visible, 1.0e-6f);
 }
 
-// Copies bytes out of a paged buffer image. False when the range is not in the image.
-bool ReadImage(const org::services::BufferImage& image, std::size_t offset, void* out, std::size_t byteCount)
-{
-    if (offset > image.ByteSize() || byteCount > image.ByteSize() - offset) return false;
-    constexpr std::size_t pageBytes = org::services::BufferImage::PageBytes;
-    auto* destination = static_cast<std::byte*>(out);
-    while (byteCount != 0u) {
-        const std::size_t pageIndex = offset / pageBytes;
-        const std::size_t inPage = offset % pageBytes;
-        const std::size_t count = (std::min)(byteCount, pageBytes - inPage);
-        const auto& pages = image.Pages();
-        const auto* page = pageIndex < pages.size() ? pages[pageIndex].get() : nullptr;
-        if (page && page->size() >= inPage + count) {
-            std::memcpy(destination, page->data() + inPage, count);
-        } else {
-            std::memset(destination, 0, count); // the image is zero where nothing was written
-        }
-        destination += count;
-        offset += count;
-        byteCount -= count;
-    }
-    return true;
-}
-
-// The model and previous model matrix of a PerObjectCB row, which begins with them.
+// The model and previous model matrix of a transform row (HairObjectMatrices, as DirectXMath reads it).
 struct ObjectMatrices {
     XMFLOAT4X4 model;
     XMFLOAT4X4 previousModel;
 };
+static_assert(sizeof(ObjectMatrices) == sizeof(HairObjectMatrices));
+
+// A transform row's matrices as the frame binds them. False when the host keeps no CPU copy or the row is not in it.
+bool ReadObjectMatrices(const HairFrameObjects& objects, std::uint32_t row, ObjectMatrices& out)
+{
+    HairObjectMatrices matrices;
+    if (!objects.transforms || !objects.transforms->Read(row, matrices)) return false;
+    std::memcpy(&out, &matrices, sizeof(out));
+    return true;
+}
+
+// A skeleton's matrices as DirectXMath's (HairMatrix4 is XMMATRIX's layout).
+static_assert(sizeof(HairMatrix4) == sizeof(XMMATRIX) && alignof(HairMatrix4) >= alignof(XMMATRIX));
+std::span<const XMMATRIX> Matrices(std::span<const HairMatrix4> matrices)
+{
+    return { reinterpret_cast<const XMMATRIX*>(matrices.data()), matrices.size() };
+}
 
 // Writes RGBA8 or BGRA8 rows, top row first, as a 32-bit top-down .bmp. False when the file cannot be written.
 bool WriteBmp(const std::filesystem::path& path, const std::byte* pixels, std::uint32_t rowPitch, std::uint32_t width,
@@ -796,7 +779,8 @@ struct HairRuntime::State {
     HairShadowSettings shadows;
     HairShadowSettings shadowsDrawn;  // the controls the shadow map's cached pages were drawn with
     HairShadowStats shadowStats;
-    std::shared_ptr<VirtualShadowInvalidationQueue> shadowQueue;
+    HairShadowInvalidationSink shadowSink;
+    std::function<HairShadowMapInfo()> shadowMapInfo; // SetShadowMapInfoSource
     std::atomic<std::uint64_t> shadowPassFrame{ kNoFrame }; // the last frame a shadow pass of a live graph was updated in
     std::atomic<float> shadowDynamicRadius{ 0.0f };         // what RequestedDynamicShadowRadius answers
     // What each instance row cast its shadow from in the last frame: the sphere its groom was in and the matrix that
@@ -810,11 +794,21 @@ struct HairRuntime::State {
     };
     std::vector<ShadowCaster> shadowCasters;
     std::vector<std::pair<HairBsdfMaterial, HairScatterTable>> scatterCache; // the last tables made, by material
-    // The reactive mask this runtime gave the upscaler (Extensions/UpscalerReactiveMask.h), or null.
+    // The reactive mask this runtime gave the upscaler (IUpscalerHintsService), or null.
     std::shared_ptr<org::PixelBuffer> registeredReactiveMask;
+    // The host's services (Initialize), null for one it does not offer. Set once, before the first frame.
+    org::modules::IReadbackService* readbackService = nullptr;
+    org::modules::IUpscalerHintsService* upscalerHints = nullptr;
+    org::modules::IDeviceInfoService* deviceInfo = nullptr;
     HairDebugView debugView = HairDebugView::Off;
     HairGuideDebugSettings guideDebug;
-    br::render::SceneMutationSubscription sceneHook;
+    // The scene the instances attach to (Initialize), and the subscription to its updates.
+    std::shared_ptr<IHairSceneSource> scene;
+    HairSceneSubscription sceneHook;
+    std::optional<HairTargetRenderState> RenderState(HairSceneHandle target) const
+    {
+        return scene ? scene->FindRenderState(target) : std::nullopt;
+    }
 
     std::uint64_t lastFrame = kNoFrame;
     std::uint64_t frames = 0u;
@@ -861,7 +855,7 @@ struct HairRuntime::State {
     bool splitReadbackInFlight = false;
     void RequestSplitReadback(const std::shared_ptr<State>& self);
 
-    void ResolvePendingInstances(Scene& scene);
+    void ResolvePendingInstances(IHairSceneQuery& scene);
     void CreateBuffers();
     void EnsureVisibilityTarget(std::uint32_t width, std::uint32_t height, bool layered);
     void UploadAsset(Asset& asset, const HairUpload& upload);
@@ -1119,15 +1113,39 @@ HairRuntime::HairRuntime(HairCapacities capacities)
 
 HairRuntime::~HairRuntime() { Shutdown(); }
 
-void HairRuntime::Initialize(Renderer& renderer)
+void HairRuntime::Initialize(std::shared_ptr<IHairSceneSource> scene, org::modules::IModuleHost* host)
 {
-    // The hook runs inside Renderer::Update, where no asynchronous scene update is touching the scene.
-    m_state->sceneHook = renderer.AddSceneMutationHook([state = std::weak_ptr<State>(m_state)](Scene& scene) {
+    {
+        std::scoped_lock lock(m_state->mutex);
+        m_state->scene = scene;
+        m_state->readbackService = host ? host->GetService<org::modules::IReadbackService>() : nullptr;
+        m_state->upscalerHints = host ? host->GetService<org::modules::IUpscalerHintsService>() : nullptr;
+        m_state->deviceInfo = host ? host->GetService<org::modules::IDeviceInfoService>() : nullptr;
+    }
+    // Once each: what is off for want of a service.
+    if (!m_state->readbackService) spdlog::warn("Hair: the host has no readback service: statistics, captures, probes and dumps are off");
+    if (!m_state->upscalerHints) spdlog::warn("Hair: the host has no upscaler hints service: the layered path gives no reactive mask");
+    if (!m_state->deviceInfo) spdlog::warn("Hair: the host has no device info service: the team kernel assumes 64 resident groups");
+    if (!scene) return;
+    // The callback runs where nothing else is changing the scene (BasicRenderer: inside Renderer::Update).
+    m_state->sceneHook = scene->SubscribeSceneUpdates([state = std::weak_ptr<State>(m_state)](IHairSceneQuery& query) {
         if (const auto locked = state.lock()) {
             std::scoped_lock lock(locked->mutex);
-            locked->ResolvePendingInstances(scene);
+            locked->ResolvePendingInstances(query);
         }
     });
+}
+
+bool HairRuntime::RequestMeshProxies(std::string sourcePathPart, std::uint32_t maxTriangles)
+{
+    std::shared_ptr<IHairSceneSource> scene;
+    {
+        std::scoped_lock lock(m_state->mutex);
+        scene = m_state->scene;
+    }
+    if (!scene) return false;
+    scene->RequestMeshProxies(std::move(sourcePathPart), maxTriangles);
+    return true;
 }
 
 void HairRuntime::Shutdown()
@@ -1139,7 +1157,7 @@ void HairRuntime::Shutdown()
     m_state->selectionValid = false;
     m_state->instances.clear();
     m_state->assets.clear();
-    if (m_state->registeredReactiveMask) br::render::SetUpscalerReactiveMask(nullptr);
+    if (m_state->registeredReactiveMask && m_state->upscalerHints) m_state->upscalerHints->SetReactiveMask(nullptr);
     m_state->registeredReactiveMask.reset();
     m_state->buffers.reset();
 }
@@ -1155,14 +1173,19 @@ std::optional<std::uint32_t> HairRuntime::LoadGroom(const HairGroomRequest& requ
         std::vector<std::array<std::uint32_t, 4>> joints;
         std::vector<std::array<float, 4>> weights;
         bool skinned = true;
-        for (const auto& proxy : br::extensions::FindMeshCollisionProxies(request.scalpSource)) {
+        std::shared_ptr<IHairSceneSource> scene;
+        {
+            std::scoped_lock lock(m_state->mutex);
+            scene = m_state->scene;
+        }
+        for (const HairMeshProxy& proxy : scene ? scene->FindSourceMeshProxies(request.scalpSource) : std::vector<HairMeshProxy>{}) {
             const auto first = static_cast<std::uint32_t>(positions.size());
-            for (const auto& p : proxy->positions) positions.push_back({ p[0], p[1], p[2] });
-            for (const std::uint32_t index : proxy->indices) indices.push_back(first + index);
-            skinned = skinned && proxy->joints.size() == proxy->positions.size();
-            for (std::size_t v = 0u; v < proxy->positions.size(); ++v) {
-                joints.push_back(v < proxy->joints.size() ? proxy->joints[v] : std::array<std::uint32_t, 4>{});
-                weights.push_back(v < proxy->weights.size() ? proxy->weights[v] : std::array<float, 4>{ 1.0f, 0.0f, 0.0f, 0.0f });
+            for (const auto& p : proxy.positions) positions.push_back({ p[0], p[1], p[2] });
+            for (const std::uint32_t index : proxy.indices) indices.push_back(first + index);
+            skinned = skinned && proxy.joints.size() == proxy.positions.size();
+            for (std::size_t v = 0u; v < proxy.positions.size(); ++v) {
+                joints.push_back(v < proxy.joints.size() ? proxy.joints[v] : std::array<std::uint32_t, 4>{});
+                weights.push_back(v < proxy.weights.size() ? proxy.weights[v] : std::array<float, 4>{ 1.0f, 0.0f, 0.0f, 0.0f });
             }
         }
         if (indices.empty()) {
@@ -1553,6 +1576,11 @@ HairStats HairRuntime::Stats()
     stats.volumeStats = state.volumeStats;
     stats.shadows = state.shadows;
     stats.shadowStats = state.shadowStats;
+    if (state.shadowMapInfo) {
+        const HairShadowMapInfo info = state.shadowMapInfo();
+        stats.shadowStats.sunClipmaps = info.sunClipmaps;
+        stats.shadowStats.dynamicClipmaps = info.dynamicClipmaps;
+    }
     stats.debugView = state.debugView;
     if (state.buffers) {
         stats.visibilityWidth = state.buffers->visibilityWidth;
@@ -1985,12 +2013,10 @@ float HairRuntime::State::TrackPublication(const HairFrameInputs& inputs, float 
         instance.publishedModelValid = false;
         instance.simPreviousModel = known ? instance.publishedModel : XMFLOAT4X4{};
         if (instance.info.state != HairInstanceState::Attached) continue;
-        const auto entity = br::extensions::FindSceneEntityRenderState(instance.stableSceneID);
+        const auto entity = RenderState(instance.stableSceneID);
         ObjectMatrices matrices{};
-        if (!entity || !inputs.objects.image || inputs.objects.rowStride < sizeof(ObjectMatrices) ||
-            entity->perObjectBufferIndex >= inputs.objects.rowCount ||
-            !ReadImage(*inputs.objects.image, static_cast<std::size_t>(entity->perObjectBufferIndex) * inputs.objects.rowStride,
-                &matrices, sizeof(matrices))) {
+        if (!entity || entity->transformRow >= inputs.objects.rowCount ||
+            !ReadObjectMatrices(inputs.objects, entity->transformRow, matrices)) {
             continue;
         }
         const auto same = [](const XMFLOAT4X4& a, const XMFLOAT4X4& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; };
@@ -2031,8 +2057,8 @@ void HairRuntime::State::PlanSimLevels(const HairFrameInputs& inputs, float simu
         instance.simUnsettled = false;
         instance.simStarted = false;
         if (instance.info.state != HairInstanceState::Attached) continue;
-        const auto entity = br::extensions::FindSceneEntityRenderState(instance.stableSceneID);
-        if (!entity || entity->perObjectBufferIndex >= inputs.objects.rowCount) continue;
+        const auto entity = RenderState(instance.stableSceneID);
+        if (!entity || entity->transformRow >= inputs.objects.rowCount) continue;
         const Asset& asset = assets[instance.info.asset];
         const BuiltGroom& groom = asset.groom;
         const auto levels = static_cast<float>(groom.GuideLevelCount());
@@ -2044,14 +2070,12 @@ void HairRuntime::State::PlanSimLevels(const HairFrameInputs& inputs, float simu
         instance.simInView = true;
         instance.simTarget = levels;
         ObjectMatrices matrices{};
-        if (instance.info.mode != HairAttachMode::PerRoot && inputs.objects.image && inputs.objects.rowStride >= sizeof(ObjectMatrices) &&
-            ReadImage(*inputs.objects.image, static_cast<std::size_t>(entity->perObjectBufferIndex) * inputs.objects.rowStride,
-                &matrices, sizeof(matrices))) {
+        if (instance.info.mode != HairAttachMode::PerRoot && ReadObjectMatrices(inputs.objects, entity->transformRow, matrices)) {
             const XMMATRIX model = XMLoadFloat4x4(&matrices.model);
             XMMATRIX toWorld = model;
             if (instance.info.mode == HairAttachMode::Bone && instance.skeleton && entity->skinningInstanceSlot != HAIR_INVALID_INDEX) {
-                const auto pose = instance.skeleton->GetBoneMatrices();
-                const auto inverseBind = instance.skeleton->GetInverseBindMatrices();
+                const auto pose = Matrices(instance.skeleton->BoneMatrices());
+                const auto inverseBind = Matrices(instance.skeleton->InverseBindMatrices());
                 if (instance.attachBone < (std::min)(pose.size(), inverseBind.size())) {
                     toWorld = XMMatrixMultiply(XMMatrixMultiply(inverseBind[instance.attachBone], pose[instance.attachBone]), model);
                 }
@@ -2325,10 +2349,16 @@ HairShadowSettings HairRuntime::ShadowSettings() const
     return m_state->shadows;
 }
 
-void HairRuntime::SetShadowInvalidationQueue(std::shared_ptr<VirtualShadowInvalidationQueue> queue)
+void HairRuntime::SetShadowInvalidationSink(HairShadowInvalidationSink sink)
 {
     std::scoped_lock lock(m_state->mutex);
-    m_state->shadowQueue = std::move(queue);
+    m_state->shadowSink = std::move(sink);
+}
+
+void HairRuntime::SetShadowMapInfoSource(std::function<HairShadowMapInfo()> source)
+{
+    std::scoped_lock lock(m_state->mutex);
+    m_state->shadowMapInfo = std::move(source);
 }
 
 float HairRuntime::RequestedDynamicShadowRadius() const
@@ -2344,7 +2374,7 @@ void HairRuntime::NoteShadowPasses(std::uint64_t frameNumber)
 // Shadow casting for the frame: whether hair is drawn into the sun's shadow map, and which of the map's cached pages
 // have to be drawn again because the hair over them changed. Hair is a deformable caster (hairShadow.hlsl): near the
 // camera the shadow map redraws it every frame anyway, and the bounds enqueued here only reach the clipmaps beyond
-// that (VirtualShadowInvalidationQueue::Drain masks them). A groom's bounds are enqueued, where it was and where it
+// that (BasicRenderer: VirtualShadowInvalidationQueue::Drain masks them). A groom's bounds are enqueued, where it was and where it
 // is, in a frame its matrix differs from the last frame's or it is simulated, when it starts or stops casting (attached,
 // cleared, the feature switched), and when a control that changes what is drawn changes. A groom that stands still
 // enqueues nothing.
@@ -2372,19 +2402,17 @@ void HairRuntime::State::PlanShadows(const HairFrameInputs& inputs, HairFramePla
             ShadowCaster& caster = casters[dispatch.instanceIndex];
             ++shadowStats.instances;
             // Where the groom is: the matrices PlanSimLevels reads. Without them it is redrawn every frame.
-            const auto entity = br::extensions::FindSceneEntityRenderState(instance.stableSceneID);
+            const auto entity = RenderState(instance.stableSceneID);
             ObjectMatrices matrices{};
-            if (!entity || !inputs.objects.image || inputs.objects.rowStride < sizeof(ObjectMatrices) ||
-                !ReadImage(*inputs.objects.image, static_cast<std::size_t>(entity->perObjectBufferIndex) * inputs.objects.rowStride,
-                    &matrices, sizeof(matrices))) {
+            if (!entity || !ReadObjectMatrices(inputs.objects, entity->transformRow, matrices)) {
                 continue;
             }
             const XMMATRIX model = XMLoadFloat4x4(&matrices.model);
             XMMATRIX toWorld = model;
             bool posed = instance.info.mode == HairAttachMode::PerRoot;
             if (instance.info.mode == HairAttachMode::Bone && instance.skeleton && entity->skinningInstanceSlot != HAIR_INVALID_INDEX) {
-                const auto pose = instance.skeleton->GetBoneMatrices();
-                const auto inverseBind = instance.skeleton->GetInverseBindMatrices();
+                const auto pose = Matrices(instance.skeleton->BoneMatrices());
+                const auto inverseBind = Matrices(instance.skeleton->InverseBindMatrices());
                 if (instance.attachBone < (std::min)(pose.size(), inverseBind.size())) {
                     toWorld = XMMatrixMultiply(XMMatrixMultiply(inverseBind[instance.attachBone], pose[instance.attachBone]), model);
                 }
@@ -2403,13 +2431,12 @@ void HairRuntime::State::PlanShadows(const HairFrameInputs& inputs, HairFramePla
         shadows.coverage != shadowsDrawn.coverage);
     if (active) shadowsDrawn = shadows;
     const auto enqueue = [&](const ShadowCaster& caster) {
-        VirtualShadowInvalidationBounds bounds;
+        HairShadowInvalidation bounds;
         bounds.center = { caster.center.x, caster.center.y, caster.center.z };
         bounds.radius = caster.radius;
-        bounds.mobility = VirtualShadowCasterMobility::SkinnedOrDeformable;
         ++shadowStats.invalidations;
         ++shadowStats.totalInvalidations;
-        if (!shadowQueue || !shadowQueue->Enqueue(bounds)) ++shadowStats.droppedInvalidations;
+        if (!shadowSink || !shadowSink(bounds)) ++shadowStats.droppedInvalidations;
     };
     for (std::size_t index = 0u; index < (std::max)(casters.size(), shadowCasters.size()); ++index) {
         static const ShadowCaster none;
@@ -2494,19 +2521,17 @@ void HairRuntime::State::PlanVolumes(const HairFrameInputs& inputs, const HairUp
 
             // Where the groom is: the matrices PlanSimLevels reads. A groom whose roots follow their own joints is
             // taken to follow its entity.
-            const auto entity = br::extensions::FindSceneEntityRenderState(instance.stableSceneID);
+            const auto entity = RenderState(instance.stableSceneID);
             ObjectMatrices matrices{};
-            if (!entity || !inputs.objects.image || inputs.objects.rowStride < sizeof(ObjectMatrices) ||
-                !ReadImage(*inputs.objects.image, static_cast<std::size_t>(entity->perObjectBufferIndex) * inputs.objects.rowStride,
-                    &matrices, sizeof(matrices))) {
+            if (!entity || !ReadObjectMatrices(inputs.objects, entity->transformRow, matrices)) {
                 ++volumeStats.unknownInstances;
                 continue;
             }
             const XMMATRIX model = XMLoadFloat4x4(&matrices.model);
             XMMATRIX toWorld = model;
             if (instance.info.mode == HairAttachMode::Bone && instance.skeleton && entity->skinningInstanceSlot != HAIR_INVALID_INDEX) {
-                const auto pose = instance.skeleton->GetBoneMatrices();
-                const auto inverseBind = instance.skeleton->GetInverseBindMatrices();
+                const auto pose = Matrices(instance.skeleton->BoneMatrices());
+                const auto inverseBind = Matrices(instance.skeleton->InverseBindMatrices());
                 if (instance.attachBone < (std::min)(pose.size(), inverseBind.size())) {
                     toWorld = XMMatrixMultiply(XMMatrixMultiply(inverseBind[instance.attachBone], pose[instance.attachBone]), model);
                 }
@@ -2755,7 +2780,11 @@ void HairRuntime::ReadDebugCapture(const std::string& path, org::Resource* prese
             locked->debugCapture = std::move(capture);
         }
     };
-    auto* readbacks = br::GetReadbackCaptureService();
+    org::modules::IReadbackService* readbacks = nullptr;
+    {
+        std::scoped_lock lock(m_state->mutex);
+        readbacks = m_state->readbackService;
+    }
     if (!readbacks || !presentationColor) {
         HairDebugCapture capture;
         capture.error = readbacks ? "the frame has no presentation colour texture" : "the renderer has no readback service";
@@ -2763,7 +2792,7 @@ void HairRuntime::ReadDebugCapture(const std::string& path, org::Resource* prese
         return;
     }
     // After the graph: the texture as the frame's last pass left it.
-    readbacks->RequestReadbackCaptureAfterGraph(presentationColor, {}, [finish, path](br::ReadbackCaptureResult&& result) {
+    readbacks->RequestAfterGraph(presentationColor, {}, [finish, path](org::modules::ReadbackResult&& result) {
         HairDebugCapture capture;
         capture.width = result.width;
         capture.height = result.height;
@@ -2893,7 +2922,7 @@ bool HairRuntime::DumpBuffer(const std::string& buffer, const std::string& path,
 // Reads every requested buffer back after this frame and writes each to its file.
 void HairRuntime::State::RequestDumps(const std::shared_ptr<State>& self, std::uint64_t frameNumber)
 {
-    auto* readbacks = br::GetReadbackCaptureService();
+    auto* readbacks = readbackService;
     for (auto& request : std::exchange(dumpRequests, {})) {
         std::size_t stride = 0u;
         org::Buffer* buffer = DumpTarget(request.buffer, stride);
@@ -2902,8 +2931,8 @@ void HairRuntime::State::RequestDumps(const std::shared_ptr<State>& self, std::u
             continue;
         }
         ++dumpsInFlight;
-        readbacks->RequestReadbackCaptureAfterGraph(buffer, {},
-            [state = std::weak_ptr<State>(self), request, stride, frameNumber](br::ReadbackCaptureResult&& result) {
+        readbacks->RequestAfterGraph(buffer, {},
+            [state = std::weak_ptr<State>(self), request, stride, frameNumber](org::modules::ReadbackResult&& result) {
                 std::size_t bytes = result.data.size();
                 if (request.rows != 0u) bytes = (std::min)(bytes, static_cast<std::size_t>(request.rows) * stride);
                 std::ofstream file(request.path, std::ios::binary | std::ios::trunc);
@@ -2931,8 +2960,8 @@ void HairRuntime::SetContinuousCounters(bool enabled)
     if (!enabled) m_state->counterHistory.clear();
 }
 
-// Scene thread, inside Renderer::Update. Finds each pending instance's entity by name.
-void HairRuntime::State::ResolvePendingInstances(Scene& scene)
+// Scene thread, in the scene source's update callback. Finds each pending instance's entity by name.
+void HairRuntime::State::ResolvePendingInstances(IHairSceneQuery& scene)
 {
     for (auto& instance : instances) {
         if (instance.info.state != HairInstanceState::Pending) continue;
@@ -2941,33 +2970,16 @@ void HairRuntime::State::ResolvePendingInstances(Scene& scene)
             instance.info.error = std::move(message);
             spdlog::error("Hair: instance {}: {}", instance.info.id, instance.info.error);
         };
-        flecs::world world = scene.GetRoot().world();
-        flecs::entity named;
-        world.each([&](flecs::entity entity, const Components::Name& name) {
-            if (!named.is_valid() && name.name == instance.info.entity) named = entity;
-        });
-        if (!named.is_valid()) {
+        const HairSceneTarget target = scene.FindTarget(instance.info.entity, false);
+        if (target.status == HairTargetStatus::NoEntity) {
             fail("no scene entity named '" + instance.info.entity + "'");
             continue;
         }
-        flecs::entity target = named.has<Components::MeshInstances>() ? named : flecs::entity();
-        if (!target.is_valid()) {
-            named.children([&](flecs::entity child) {
-                if (!target.is_valid() && child.has<Components::MeshInstances>()) target = child;
-            });
-        }
-        const auto* stableID = target.is_valid() ? target.try_get<Components::StableSceneID>() : nullptr;
-        if (!stableID) {
+        if (target.status != HairTargetStatus::Found) {
             fail("entity '" + instance.info.entity + "' has no renderable part");
             continue;
         }
-        std::shared_ptr<Skeleton> skeleton;
-        for (const auto& meshInstance : target.get<Components::MeshInstances>().meshInstances) {
-            if (meshInstance && meshInstance->HasSkin()) {
-                skeleton = meshInstance->GetSkin();
-                break;
-            }
-        }
+        const std::shared_ptr<const IHairSkeleton> skeleton = target.skeleton;
         instance.info.mode = HairAttachMode::Rigid;
         if (!instance.info.bone.empty()) {
             if (!skeleton) {
@@ -2975,7 +2987,7 @@ void HairRuntime::State::ResolvePendingInstances(Scene& scene)
                 continue;
             }
             // The glTF importer names a bone "<node name>#node_<index>"; the node name alone is accepted.
-            const auto names = skeleton->GetBoneNames();
+            const auto names = skeleton->BoneNames();
             const std::string prefix = instance.info.bone + "#";
             const auto found = std::ranges::find_if(names, [&](const std::string& name) {
                 return name == instance.info.bone || name.starts_with(prefix);
@@ -2993,31 +3005,16 @@ void HairRuntime::State::ResolvePendingInstances(Scene& scene)
             instance.info.mode = HairAttachMode::PerRoot;
         }
         if (instance.info.mode != HairAttachMode::Rigid) instance.skeleton = skeleton;
-        instance.stableSceneID = stableID->value;
+        instance.stableSceneID = target.handle;
         instance.info.state = HairInstanceState::Attached;
         spdlog::info("Hair: instance {} attached groom {} to '{}' ({})", instance.info.id, instance.info.asset,
             instance.info.entity, ModeName(instance.info.mode));
     }
     // The entities colliders follow, by name, as above (one found later is used from then on): an instance's body (its `body`
     // colliders) and (step S11d) each collider's own entity, and the scene's colliders' (with their skeleton, for a bone).
-    const auto findTarget = [&](const std::string& wanted) {
-        flecs::world world = scene.GetRoot().world();
-        flecs::entity named;
-        world.each([&](flecs::entity entity, const Components::Name& name) {
-            if (!named.is_valid() && name.name == wanted) named = entity;
-        });
-        flecs::entity target = named.is_valid() && named.has<Components::MeshInstances>() ? named : flecs::entity();
-        if (named.is_valid() && !target.is_valid()) {
-            named.children([&](flecs::entity child) {
-                if (!target.is_valid() && child.has<Components::MeshInstances>()) target = child;
-            });
-        }
-        return target;
-    };
     const auto sceneIDOf = [&](const std::string& wanted) -> std::uint64_t {
-        const flecs::entity target = findTarget(wanted);
-        const auto* stableID = target.is_valid() ? target.try_get<Components::StableSceneID>() : nullptr;
-        return stableID ? stableID->value : 0u;
+        const HairSceneTarget target = scene.FindTarget(wanted, false);
+        return target.status == HairTargetStatus::Found ? target.handle : kNoHairSceneHandle;
     };
     for (auto& instance : instances) {
         if (!instance.bodyEntity.empty() && instance.bodySceneID == 0u) {
@@ -3033,17 +3030,11 @@ void HairRuntime::State::ResolvePendingInstances(Scene& scene)
     }
     for (auto& collider : sceneColliders) {
         if (collider.sceneID != 0u || !collider.error.empty()) continue;
-        const flecs::entity target = findTarget(collider.request.entity);
-        const auto* stableID = target.is_valid() ? target.try_get<Components::StableSceneID>() : nullptr;
-        if (!stableID) continue; // not loaded yet: tried again next update
-        collider.sceneID = stableID->value;
+        const HairSceneTarget target = scene.FindTarget(collider.request.entity, false);
+        if (target.status != HairTargetStatus::Found) continue; // not loaded yet: tried again next update
+        collider.sceneID = target.handle;
         if (collider.request.bone != HAIR_INVALID_INDEX) {
-            for (const auto& meshInstance : target.get<Components::MeshInstances>().meshInstances) {
-                if (meshInstance && meshInstance->HasSkin()) {
-                    collider.skeleton = meshInstance->GetSkin();
-                    break;
-                }
-            }
+            collider.skeleton = target.skeleton;
             if (!collider.skeleton) {
                 collider.error = "entity '" + collider.request.entity + "' has no skeleton for bone " + std::to_string(collider.request.bone);
                 spdlog::error("Hair: scene collider: {}", collider.error);
@@ -3054,31 +3045,28 @@ void HairRuntime::State::ResolvePendingInstances(Scene& scene)
     for (auto& fieldPointer : fields) {
         if (!fieldPointer || fieldPointer->mesh || !fieldPointer->error.empty()) continue;
         auto& collider = *fieldPointer;
-        const flecs::entity target = findTarget(collider.request.entity);
-        const auto* stableID = target.is_valid() ? target.try_get<Components::StableSceneID>() : nullptr;
-        if (!stableID) continue; // not loaded yet: tried again next update
+        const HairSceneTarget target = scene.FindTarget(collider.request.entity, true);
+        if (target.status != HairTargetStatus::Found) continue; // not loaded yet: tried again next update
         std::vector<Float3> positions;
         std::vector<std::uint32_t> indices;
         std::vector<std::array<std::uint32_t, 4>> joints;
         std::vector<std::array<float, 4>> weights;
-        std::shared_ptr<Skeleton> skeleton;
+        std::shared_ptr<const IHairSkeleton> skeleton;
         std::size_t proxies = 0u;
         bool skinnedProxies = true;
-        for (const auto& meshInstance : target.get<Components::MeshInstances>().meshInstances) {
-            if (!meshInstance) continue;
-            const auto proxy = br::extensions::FindMeshCollisionProxy(meshInstance->GetMesh());
-            if (!proxy) continue;
+        for (const HairTargetMeshProxy& mesh : target.meshProxies) {
+            const HairMeshProxy& proxy = mesh.proxy;
             ++proxies;
-            if (meshInstance->HasSkin() && !skeleton) skeleton = meshInstance->GetSkin();
+            if (mesh.skeleton && !skeleton) skeleton = mesh.skeleton;
             const auto first = static_cast<std::uint32_t>(positions.size());
-            for (const auto& p : proxy->positions) positions.push_back({ p[0], p[1], p[2] });
-            for (const std::uint32_t index : proxy->indices) indices.push_back(first + index);
-            skinnedProxies = skinnedProxies && proxy->joints.size() == proxy->positions.size();
-            for (std::size_t v = 0u; v < proxy->positions.size(); ++v) {
-                joints.push_back(v < proxy->joints.size() ? proxy->joints[v] : std::array<std::uint32_t, 4>{});
-                weights.push_back(v < proxy->weights.size() ? proxy->weights[v] : std::array<float, 4>{ 1.0f, 0.0f, 0.0f, 0.0f });
+            for (const auto& p : proxy.positions) positions.push_back({ p[0], p[1], p[2] });
+            for (const std::uint32_t index : proxy.indices) indices.push_back(first + index);
+            skinnedProxies = skinnedProxies && proxy.joints.size() == proxy.positions.size();
+            for (std::size_t v = 0u; v < proxy.positions.size(); ++v) {
+                joints.push_back(v < proxy.joints.size() ? proxy.joints[v] : std::array<std::uint32_t, 4>{});
+                weights.push_back(v < proxy.weights.size() ? proxy.weights[v] : std::array<float, 4>{ 1.0f, 0.0f, 0.0f, 0.0f });
             }
-            collider.sourceTriangles += proxy->sourceTriangleCount;
+            collider.sourceTriangles += proxy.sourceTriangleCount;
         }
         if (proxies == 0u) {
             collider.error = "entity '" + collider.request.entity +
@@ -3095,7 +3083,7 @@ void HairRuntime::State::ResolvePendingInstances(Scene& scene)
             spdlog::error("Hair: mesh field {}: {}", collider.row, collider.error);
             continue;
         }
-        collider.sceneID = stableID->value;
+        collider.sceneID = target.handle;
         collider.skeleton = skinnedProxies ? skeleton : nullptr;
         collider.mesh = std::move(mesh);
         spdlog::info("Hair: mesh field {} is '{}': {} triangles ({} in the source), {} open edges{}", collider.row,
@@ -3337,7 +3325,7 @@ void HairRuntime::State::UploadAsset(Asset& asset, const HairUpload& upload)
 
 void HairRuntime::State::RequestCounterReadback(const std::shared_ptr<State>& self, const HairFrameInputs& inputs, bool selected)
 {
-    auto* readbacks = br::GetReadbackCaptureService();
+    auto* readbacks = readbackService;
     if (!readbacks) return;
     counterReadbackWanted = false;
     counterReadbackInFlight = true;
@@ -3346,10 +3334,10 @@ void HairRuntime::State::RequestCounterReadback(const std::shared_ptr<State>& se
     request.cpuEvaluateDispatches = evaluateDispatches;
     request.cameraPosition = inputs.cameraPosition;
     request.selected = selected;
-    readbacks->RequestReadbackCaptureAfterGraph(buffers->counters.get(), {},
+    readbacks->RequestAfterGraph(buffers->counters.get(), {},
         [state = std::weak_ptr<State>(self), request, visibleCapacity = capacities.visibleClusters,
             poolCapacity = capacities.poolVertices, shadowClusterCapacity = capacities.shadowClusters,
-            shadowPoolCapacity = capacities.shadowPoolVertices](br::ReadbackCaptureResult&& result) {
+            shadowPoolCapacity = capacities.shadowPoolVertices](org::modules::ReadbackResult&& result) {
             const auto locked = state.lock();
             if (!locked) return;
             std::scoped_lock lock(locked->mutex);
@@ -3457,7 +3445,7 @@ void HairRuntime::State::RequestCounterReadback(const std::shared_ptr<State>& se
 // Reads the simulation's metrics back after the frame that wrote them.
 void HairRuntime::State::RequestSimMetricsReadback(const std::shared_ptr<State>& self, std::uint64_t frameNumber)
 {
-    auto* readbacks = br::GetReadbackCaptureService();
+    auto* readbacks = readbackService;
     if (!readbacks) return;
     simReadbackWanted = false;
     simReadbackInFlight = true;
@@ -3485,9 +3473,9 @@ void HairRuntime::State::RequestSimMetricsReadback(const std::shared_ptr<State>&
         known.scratchRows = instance.gpu.simScratchBase != HAIR_INVALID_INDEX ? instance.lastScratchRows : 0u;
         measured.emplace_back(dispatch.instanceIndex, known);
     }
-    readbacks->RequestReadbackCaptureAfterGraph(buffers->simMetrics.get(), {},
+    readbacks->RequestAfterGraph(buffers->simMetrics.get(), {},
         [state = std::weak_ptr<State>(self), frameNumber, requestGeneration = generation, steps = simStatus.steps,
-            measured = std::move(measured)](br::ReadbackCaptureResult&& result) {
+            measured = std::move(measured)](org::modules::ReadbackResult&& result) {
             const auto locked = state.lock();
             if (!locked) return;
             std::scoped_lock lock(locked->mutex);
@@ -3742,13 +3730,13 @@ void HairRuntime::State::RequestProbe(const std::shared_ptr<State>& self)
             locked->probe.width = rows;
         }
     };
-    auto* readbacks = br::GetReadbackCaptureService();
+    auto* readbacks = readbackService;
     if (!readbacks) {
         finish("the renderer has no readback service", 0u);
         return;
     }
-    readbacks->RequestReadbackCaptureAfterGraph(buffers->probe.get(), {},
-        [finish, state = std::weak_ptr<State>(self), path = probe.path](br::ReadbackCaptureResult&& result) {
+    readbacks->RequestAfterGraph(buffers->probe.get(), {},
+        [finish, state = std::weak_ptr<State>(self), path = probe.path](org::modules::ReadbackResult&& result) {
         if (result.data.size() < HAIR_PROBE_HEADER_WORDS * sizeof(std::uint32_t)) {
             finish("the readback is shorter than the probe header", 0u);
             return;
@@ -3770,13 +3758,13 @@ void HairRuntime::State::RequestProbe(const std::shared_ptr<State>& self)
 void HairRuntime::State::RequestSelfCheck(const std::shared_ptr<State>& self, std::uint64_t frameNumber,
     std::vector<ExpectedRoot> expected)
 {
-    auto* readbacks = br::GetReadbackCaptureService();
+    auto* readbacks = readbackService;
     if (!readbacks || expected.empty()) return;
     selfCheckInFlight = true;
     selfCheckFrame = frameNumber;
-    readbacks->RequestReadbackCaptureAfterGraph(buffers->rootCheck.get(), {},
+    readbacks->RequestAfterGraph(buffers->rootCheck.get(), {},
         [state = std::weak_ptr<State>(self), frameNumber, requestGeneration = generation,
-            expected = std::move(expected)](br::ReadbackCaptureResult&& result) {
+            expected = std::move(expected)](org::modules::ReadbackResult&& result) {
             const auto locked = state.lock();
             if (!locked) return;
             std::scoped_lock lock(locked->mutex);
@@ -3877,8 +3865,7 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
     const std::uint64_t frameNumber = inputs.frameNumber;
     const HairFrameObjects& objects = inputs.objects;
     const auto read = [&](std::uint32_t row, ObjectMatrices& matrices) {
-        return objects.image && objects.rowStride >= sizeof(ObjectMatrices) && row < objects.rowCount &&
-            ReadImage(*objects.image, static_cast<std::size_t>(row) * objects.rowStride, &matrices, sizeof(matrices));
+        return row < objects.rowCount && ReadObjectMatrices(objects, row, matrices);
     };
     const auto same = [](const XMFLOAT4X4& a, const XMFLOAT4X4& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; };
     // A collider entity's row: its Hair.SimPrevious row, tracked (the model bound the frame before) the first time it is named.
@@ -3891,9 +3878,9 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
         const bool known = simulating && entity.publishedModelValid;
         entity.publishedModelValid = false;
         entity.simPreviousModel = known ? entity.publishedModel : XMFLOAT4X4{};
-        const auto state = br::extensions::FindSceneEntityRenderState(sceneID);
+        const auto state = RenderState(sceneID);
         ObjectMatrices matrices{};
-        if (simulating && state && read(state->perObjectBufferIndex, matrices)) {
+        if (simulating && state && read(state->transformRow, matrices)) {
             if (known && !same(matrices.previousModel, entity.publishedModel)) {
                 ++simStatus.fieldPreviousMismatches; // (the publication's previous model is not the one the frame before bound)
                 const float dx = matrices.previousModel._41 - entity.publishedModel._41;
@@ -3907,14 +3894,14 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
         return row;
     };
     // An entity's transform this frame for the CPU broad phase: its model, through a joint's skin matrix when `bone` names one.
-    const auto worldOf = [&](std::uint64_t sceneID, const std::shared_ptr<Skeleton>& skeleton, std::uint32_t bone, XMMATRIX& transform) {
-        const auto state = br::extensions::FindSceneEntityRenderState(sceneID);
+    const auto worldOf = [&](std::uint64_t sceneID, const std::shared_ptr<const IHairSkeleton>& skeleton, std::uint32_t bone, XMMATRIX& transform) {
+        const auto state = RenderState(sceneID);
         ObjectMatrices matrices{};
-        if (!state || !read(state->perObjectBufferIndex, matrices)) return false;
+        if (!state || !read(state->transformRow, matrices)) return false;
         transform = XMLoadFloat4x4(&matrices.model);
         if (skeleton && bone != HAIR_INVALID_INDEX) {
-            const auto pose = skeleton->GetBoneMatrices();
-            const auto inverseBind = skeleton->GetInverseBindMatrices();
+            const auto pose = Matrices(skeleton->BoneMatrices());
+            const auto inverseBind = Matrices(skeleton->InverseBindMatrices());
             if (bone < pose.size() && bone < inverseBind.size()) transform = XMMatrixMultiply(XMMatrixMultiply(inverseBind[bone], pose[bone]), transform);
         }
         return true;
@@ -3944,13 +3931,13 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
     const auto fieldDefinition = [&](MeshField& field) -> std::uint32_t {
         if (field.definition != HAIR_INVALID_INDEX) return field.definition;
         if (field.sceneID == 0u || !field.error.empty() || definitions.size() >= capacities.sceneColliders) return HAIR_INVALID_INDEX;
-        const auto state = br::extensions::FindSceneEntityRenderState(field.sceneID);
-        if (!state || state->perObjectBufferIndex >= objects.rowCount) return HAIR_INVALID_INDEX;
+        const auto state = RenderState(field.sceneID);
+        if (!state || state->transformRow >= objects.rowCount) return HAIR_INVALID_INDEX;
         const std::uint32_t previousRow = entityRow(field.sceneID);
         HairSceneColliderGPU row{};
         row.kind = HAIR_COLLIDER_KIND_FIELD;
         row.field = field.row;
-        row.objectIndex = state->perObjectBufferIndex;
+        row.objectIndex = state->transformRow;
         row.previousRow = previousRow;
         row.skinningInstanceSlot = HAIR_INVALID_INDEX; // (a field follows its entity's model; its skin deforms the field itself)
         row.bone = HAIR_INVALID_INDEX;
@@ -4011,14 +3998,14 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
         if (collider.request.field) {
             candidate.field = collider.field.get();
         } else {
-            const auto state = br::extensions::FindSceneEntityRenderState(collider.sceneID);
+            const auto state = RenderState(collider.sceneID);
             if (!state || definitions.size() >= capacities.sceneColliders) continue;
             HairSceneColliderGPU row{};
             row.a = collider.request.a;
             row.b = collider.request.b;
             row.radius = collider.request.radius;
             row.kind = HAIR_COLLIDER_KIND_CAPSULE;
-            row.objectIndex = state->perObjectBufferIndex;
+            row.objectIndex = state->transformRow;
             row.previousRow = entityRow(collider.sceneID);
             row.skinningInstanceSlot = collider.skeleton ? state->skinningInstanceSlot : HAIR_INVALID_INDEX;
             row.bone = collider.skeleton ? collider.request.bone : HAIR_INVALID_INDEX;
@@ -4038,8 +4025,8 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
         instance.listFields = 0u;
         instance.collidersWake = false;
         if (instance.info.state != HairInstanceState::Attached) continue;
-        const auto entity = br::extensions::FindSceneEntityRenderState(instance.stableSceneID);
-        if (!entity || entity->perObjectBufferIndex >= objects.rowCount) continue;
+        const auto entity = RenderState(instance.stableSceneID);
+        if (!entity || entity->transformRow >= objects.rowCount) continue;
         planned[instanceIndex] = 1u;
         const bool skinned = instance.skeleton && entity->skinningInstanceSlot != HAIR_INVALID_INDEX;
         const std::uint32_t attachBone = instance.info.mode == HairAttachMode::Bone ? instance.attachBone : HAIR_INVALID_INDEX;
@@ -4088,8 +4075,8 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
             std::uint64_t sceneID = instance.stableSceneID;
             if (!collider.entity.empty()) sceneID = instance.colliderSceneIDs[c];
             else if (collider.body && instance.bodySceneID != 0u) sceneID = instance.bodySceneID;
-            const auto state = sceneID != 0u ? br::extensions::FindSceneEntityRenderState(sceneID) : std::nullopt;
-            if (!state || state->perObjectBufferIndex >= objects.rowCount || definitions.size() >= capacities.sceneColliders) continue;
+            const auto state = sceneID != 0u ? RenderState(sceneID) : std::nullopt;
+            if (!state || state->transformRow >= objects.rowCount || definitions.size() >= capacities.sceneColliders) continue;
             const bool own = sceneID == instance.stableSceneID;
             // Step S11d: one whose box (this frame's and the last) stays outside the reach is left out of the list (it cannot touch the
             // hair). A joint of another entity is not posed on the CPU: such a collider is always listed.
@@ -4116,7 +4103,7 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
             row.b = collider.b;
             row.radius = collider.radius;
             row.kind = HAIR_COLLIDER_KIND_CAPSULE;
-            row.objectIndex = state->perObjectBufferIndex;
+            row.objectIndex = state->transformRow;
             row.previousRow = entityRow(sceneID);
             if (own && collider.entity.empty()) {
                 row.skinningInstanceSlot = skinned ? entity->skinningInstanceSlot : HAIR_INVALID_INDEX;
@@ -4178,9 +4165,9 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
         }
         if (collider.definition == HAIR_INVALID_INDEX || !collider.mesh) continue;
         const MeshFieldMesh& mesh = *collider.mesh;
-        const auto colliderEntity = br::extensions::FindSceneEntityRenderState(collider.sceneID);
+        const auto colliderEntity = RenderState(collider.sceneID);
         ObjectMatrices colliderMatrices{};
-        const bool colliderDrawn = colliderEntity && read(colliderEntity->perObjectBufferIndex, colliderMatrices);
+        const bool colliderDrawn = colliderEntity && read(colliderEntity->transformRow, colliderMatrices);
         const auto vertexCount = static_cast<std::uint32_t>(mesh.positions.size());
         const std::uint32_t triangleCount = mesh.TriangleCount();
         if (colliderDrawn && collider.error.empty() && collider.vertexBase == HAIR_INVALID_INDEX) {
@@ -4287,8 +4274,8 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
             const bool skinnedField = collider.skeleton && colliderEntity->skinningInstanceSlot != HAIR_INVALID_INDEX;
             std::vector<XMFLOAT4X4> palette;
             if (skinnedField) {
-                const auto pose = collider.skeleton->GetBoneMatrices();
-                const auto inverseBind = collider.skeleton->GetInverseBindMatrices();
+                const auto pose = Matrices(collider.skeleton->BoneMatrices());
+                const auto inverseBind = Matrices(collider.skeleton->InverseBindMatrices());
                 const std::size_t bones = (std::min)(pose.size(), inverseBind.size());
                 palette.resize(bones);
                 for (std::size_t bone = 0u; bone < bones; ++bone) XMStoreFloat4x4(&palette[bone], XMMatrixMultiply(inverseBind[bone], pose[bone]));
@@ -4306,7 +4293,7 @@ void HairRuntime::State::PlanColliders(const HairFrameInputs& inputs, const Hair
             row.vertexCount = vertexCount;
             row.triangleBase = collider.triangleBase;
             row.triangleCount = triangleCount;
-            row.objectIndex = colliderEntity->perObjectBufferIndex;
+            row.objectIndex = colliderEntity->transformRow;
             row.previousRow = definitions[collider.definition].previousRow;
             row.skinningInstanceSlot = skinnedField ? colliderEntity->skinningInstanceSlot : HAIR_INVALID_INDEX;
             row.flags = HAIR_MESH_COLLIDER_FLAG_READY | (collider.request.solve ? 0u : HAIR_MESH_COLLIDER_FLAG_MEASURE_ONLY);
@@ -4408,8 +4395,8 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
     state.EnsureVisibilityTarget(inputs.renderWidth, inputs.renderHeight, layered);
     // The upscaler takes the composite's reactive mask while the layered path is on and asks for it.
     const auto reactiveMask = layered && state.render.reactiveMask ? state.buffers->reactiveMask : nullptr;
-    if (reactiveMask != state.registeredReactiveMask) {
-        br::render::SetUpscalerReactiveMask(reactiveMask);
+    if (reactiveMask != state.registeredReactiveMask && state.upscalerHints) {
+        state.upscalerHints->SetReactiveMask(reactiveMask);
         state.registeredReactiveMask = reactiveMask;
     }
     for (auto& asset : state.assets) {
@@ -4479,9 +4466,9 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
         const std::uint32_t instanceStampBase = clusterStampBase;
         clusterStampBase += static_cast<std::uint32_t>(state.assets[instance.info.asset].groom.clusters.size());
         if (instance.info.state != HairInstanceState::Attached) continue;
-        const auto entity = br::extensions::FindSceneEntityRenderState(instance.stableSceneID);
+        const auto entity = state.RenderState(instance.stableSceneID);
         // Not drawn (yet, or any more), or this frame's per-object buffer does not have the entity's row yet.
-        if (!entity || entity->perObjectBufferIndex >= objects.rowCount) continue;
+        if (!entity || entity->transformRow >= objects.rowCount) continue;
         const Asset& asset = state.assets[instance.info.asset];
         const BuiltGroom& groom = asset.groom;
         const bool skinned = instance.skeleton && entity->skinningInstanceSlot != HAIR_INVALID_INDEX;
@@ -4498,7 +4485,7 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
         gpu.guideRestBase = asset.guideRestBase;
         gpu.tieBase = asset.tieBase;
         gpu.tieReleased = instance.tieReleased;
-        gpu.perObjectIndex = entity->perObjectBufferIndex;
+        gpu.perObjectIndex = entity->transformRow;
         gpu.clusterSeenBase = clusterStampBase <= state.capacities.clusterStamps ? instanceStampBase : HAIR_INVALID_INDEX;
         gpu.skinningInstanceSlot = skinned ? entity->skinningInstanceSlot : HAIR_INVALID_INDEX;
         gpu.attachBone = instance.info.mode == HairAttachMode::Bone ? instance.attachBone : HAIR_INVALID_INDEX;
@@ -4716,8 +4703,7 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
             !(state.sim.tiers && instance.tier == HAIR_SIM_TIER_FAR && !airWanted)) {
             ObjectMatrices matrices{};
             float scale = 1.0f;
-            if (objects.image && objects.rowStride >= sizeof(ObjectMatrices) &&
-                ReadImage(*objects.image, static_cast<std::size_t>(entity->perObjectBufferIndex) * objects.rowStride, &matrices, sizeof(matrices))) {
+            if (ReadObjectMatrices(objects, entity->transformRow, matrices)) {
                 scale = XMVectorGetX(XMVector3Length(XMLoadFloat4x4(&matrices.model).r[0]));
             }
             const bool hero = airWanted && state.sim.airHeroCoverage > 0.0f && instance.simCoverage >= state.sim.airHeroCoverage;
@@ -4831,8 +4817,7 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
         if (contactsWanted && instance.contactBlockBase != HAIR_INVALID_INDEX) {
             ObjectMatrices matrices{};
             float scale = 1.0f;
-            if (objects.image && objects.rowStride >= sizeof(ObjectMatrices) &&
-                ReadImage(*objects.image, static_cast<std::size_t>(entity->perObjectBufferIndex) * objects.rowStride, &matrices, sizeof(matrices))) {
+            if (ReadObjectMatrices(objects, entity->transformRow, matrices)) {
                 scale = XMVectorGetX(XMVector3Length(XMLoadFloat4x4(&matrices.model).r[0]));
             }
             // Level 0 is simulated above 0, a guide of level k >= 1 from sFrac k plus its offset (on average a share of the level
@@ -4885,8 +4870,8 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
         // The skin matrices this frame's dispatch reads: what SkeletonManager uploaded this frame (inverse bind * pose).
         std::vector<XMFLOAT4X4> skin;
         if (skinned) {
-            const auto pose = instance.skeleton->GetBoneMatrices();
-            const auto inverseBind = instance.skeleton->GetInverseBindMatrices();
+            const auto pose = Matrices(instance.skeleton->BoneMatrices());
+            const auto inverseBind = Matrices(instance.skeleton->InverseBindMatrices());
             const std::size_t boneCount = (std::min)(pose.size(), inverseBind.size());
             const std::size_t first = instance.info.mode == HairAttachMode::Bone ? instance.attachBone : 0u;
             const std::size_t last = instance.info.mode == HairAttachMode::Bone ? first + 1u : boneCount;
@@ -4899,9 +4884,7 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
                 instance.previousSkin.size() == skin.size());
             // The matrices the dispatch reads: the entity's row of the per-object buffer this frame binds.
             ObjectMatrices matrices{};
-            const bool haveMatrices = objects.image && objects.rowStride >= sizeof(ObjectMatrices) &&
-                ReadImage(*objects.image, static_cast<std::size_t>(entity->perObjectBufferIndex) * objects.rowStride,
-                    &matrices, sizeof(matrices));
+            const bool haveMatrices = ReadObjectMatrices(objects, entity->transformRow, matrices);
             const XMMATRIX model = XMLoadFloat4x4(&matrices.model);
             const XMMATRIX previousModel = XMLoadFloat4x4(&matrices.previousModel);
             // Without them one root with no expectation marks the instance as not compared.
@@ -4957,11 +4940,9 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
     for (const auto& dispatch : plan.instances) {
         const Instance& instance = state.instances[dispatch.instanceIndex];
         const Asset& asset = state.assets[instance.info.asset];
-        const auto entity = br::extensions::FindSceneEntityRenderState(instance.stableSceneID);
+        const auto entity = state.RenderState(instance.stableSceneID);
         ObjectMatrices matrices{};
-        if (!entity || !inputs.objects.image || inputs.objects.rowStride < sizeof(ObjectMatrices) ||
-            !ReadImage(*inputs.objects.image, static_cast<std::size_t>(entity->perObjectBufferIndex) * inputs.objects.rowStride,
-                &matrices, sizeof(matrices))) {
+        if (!entity || !ReadObjectMatrices(inputs.objects, entity->transformRow, matrices)) {
             continue;
         }
         const XMMATRIX model = XMLoadFloat4x4(&matrices.model);
@@ -5016,7 +4997,7 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
         // is resident from the start and the sort only lengthens the costliest group (S16c, S16d results).
         if (plan.team && state.sim.teamOrder == HairTeamOrder::Auto) {
             if (state.deviceResidentGroups == 0u) {
-                state.deviceResidentGroups = DeviceTeamResidentGroups();
+                state.deviceResidentGroups = DeviceTeamResidentGroups(state.deviceInfo);
                 spdlog::info("Hair: the team kernel's resident groups (device): {}", state.deviceResidentGroups);
             }
             state.teamResidentGroups = state.sim.teamResidentGroups != 0u ? state.sim.teamResidentGroups : state.deviceResidentGroups;
@@ -5352,10 +5333,10 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
 
 void HairRuntime::State::RequestSplitReadback(const std::shared_ptr<State>& self)
 {
-    auto* readbacks = br::GetReadbackCaptureService();
+    auto* readbacks = readbackService;
     if (!readbacks) return;
     splitReadbackInFlight = true;
-    readbacks->RequestReadbackCaptureAfterGraph(buffers->splitRounds.get(), {}, [state = std::weak_ptr<State>(self)](br::ReadbackCaptureResult&& result) {
+    readbacks->RequestAfterGraph(buffers->splitRounds.get(), {}, [state = std::weak_ptr<State>(self)](org::modules::ReadbackResult&& result) {
         const auto locked = state.lock();
         if (!locked) return;
         std::scoped_lock lock(locked->mutex);

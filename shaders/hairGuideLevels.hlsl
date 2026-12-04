@@ -82,7 +82,6 @@ void HairGuideLevelCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupInde
     StructuredBuffer<uint> guideStrandIndices = ResourceDescriptorHeap[HAIR_GUIDE_STRAND_INDICES];
     StructuredBuffer<HairGuideBinding> guideBindings = ResourceDescriptorHeap[HAIR_GUIDE_BINDINGS];
     StructuredBuffer<HairSimFrameGPU> simFrame = ResourceDescriptorHeap[HAIR_SIM_FRAME];
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
     RWStructuredBuffer<uint> metrics = ResourceDescriptorHeap[HAIR_SIM_METRICS];
 
     const HairSimFrameGPU sim = simFrame[0];
@@ -95,7 +94,7 @@ void HairGuideLevelCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupInde
     const uint restBase = instance.guideRestBase + range.offset;
     const HairRootBinding rootBinding = rootBindings[instance.strandBase + strandRow];
     StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
-    const PerObjectBuffer object = HairSimPreviousModel(perObject[instance.perObjectIndex], simPrevious[instanceIndex]);
+    const OrgInstanceTransform object = HairSimPreviousModel(HairLoadInstanceTransform(instance.perObjectIndex), simPrevious[instanceIndex]);
     const HairRootFramePair rootFrame = HairMakeRootFramePair(instance, rootBinding, object, sim.frameNumber);
     const HairRootFollow follow = HairMakeRootFollow(rootBinding, rootFrame.current, HairModelScale(object.model));
     const HairRootFollow previousFollow = HairMakeRootFollow(rootBinding, rootFrame.previous, HairModelScale(object.prevModel));

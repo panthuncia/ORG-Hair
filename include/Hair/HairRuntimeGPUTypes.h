@@ -45,7 +45,7 @@ struct HairInstanceGPU {
     // The instance's first cluster in the cluster state buffer (HAIR_CLUSTER_STATE_*): what its clusters showed of
     // themselves in the last frames. HAIR_INVALID_INDEX: it has none, and its clusters always count as in front.
     uint clusterSeenBase;
-    uint perObjectIndex;       // the entity's row of Builtin::PerObjectBuffer: model and previous model matrix
+    uint perObjectIndex;       // the entity's row of the host's transform buffer (hair.scene.v1): model and previous model matrix
     uint skinningInstanceSlot; // row of SkinningInstanceInfo; HAIR_INVALID_INDEX: the roots follow the entity rigidly
     uint attachBone;           // every root follows this joint; HAIR_INVALID_INDEX: each root's own joints and weights
     float3 baseColor;          // the surface path's placeholder material, which the resolve writes: linear base colour
@@ -310,7 +310,7 @@ struct HairGuidePointRange {
 
 // Step S11d (docs/hair.md, "Colliders"): a collider of the scene, stored once whatever the instances it touches: a capsule from a
 // to b in its entity's mesh space (a sphere when they meet), or a mesh field (kind HAIR_COLLIDER_KIND_FIELD: its row `field` of
-// Hair.MeshColliders, in the same space). It follows that entity's transform (Builtin::PerObjectBuffer row objectIndex) and, with
+// Hair.MeshColliders, in the same space). It follows that entity's transform (the host's transform row objectIndex) and, with
 // `bone`, that joint of its pose (skinningInstanceSlot); its pose the frame before is the one the simulation bound then
 // (Hair.SimPrevious row previousRow; all zeros there: the renderer's previous model). The CPU writes the rows (Hair.SceneColliders),
 // the collider pass (hairColliders.hlsl) turns them into Hair.ColliderStates each frame.
@@ -397,7 +397,7 @@ struct HairMeshColliderGPU {
     uint triangleCount;
     uint skinnedBase;   // Hair.MeshSkinned: a float4 a vertex (its mesh-space position) as built this frame
     uint previousSkinnedBase; // and as built the frame before (skinnedBase when it was not built again)
-    uint objectIndex;   // the entity's row of Builtin::PerObjectBuffer
+    uint objectIndex;   // the entity's row of the host's transform buffer
     uint previousRow;   // its entity's row of Hair.SimPrevious (step S11d: the scene collider's previousRow; for dumps)
     uint skinningInstanceSlot; // HAIR_INVALID_INDEX: not skinned (the rest positions are the field's)
     uint flags;         // HAIR_MESH_COLLIDER_FLAG_*
@@ -526,7 +526,7 @@ struct HairSimFrameGPU {
     float sleepSpeed;
     uint sleepControl;
     // Stage 4 M0: the drag (HAIR_DRAG_MODEL_*), where the air's velocity comes from (HAIR_WIND_SOURCE_*: hair.sim wind, or the
-    // ProceduralWind plugin's field through Builtin::DynamicWind::FrameState when it is in the graph and blowing), and the
+    // ProceduralWind plugin's field through hair.wind.v1 when it is in the graph and blowing), and the
     // air speed (m/s) its field gives at strength 1 and exposure 1 (its strength is a forcing scale, not a speed).
     uint dragModel;
     uint windSource;

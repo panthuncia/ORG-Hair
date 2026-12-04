@@ -27,11 +27,10 @@ void HairColliderStatesCS(uint3 dispatchId : SV_DispatchThreadID)
     }
     StructuredBuffer<HairSceneColliderGPU> definitions = ResourceDescriptorHeap[HAIR_SCENE_COLLIDERS];
     RWStructuredBuffer<HairColliderStateGPU> states = ResourceDescriptorHeap[HAIR_COLLIDER_STATES];
-    StructuredBuffer<PerObjectBuffer> perObject = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PerObjectBuffer)];
     StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
     const HairSceneColliderGPU definition = definitions[row];
 
-    PerObjectBuffer object = perObject[definition.objectIndex];
+    OrgInstanceTransform object = HairLoadInstanceTransform(definition.objectIndex);
     if (definition.previousRow != HAIR_INVALID_INDEX)
     {
         object = HairSimPreviousModel(object, simPrevious[definition.previousRow]);
@@ -40,13 +39,11 @@ void HairColliderStatesCS(uint3 dispatchId : SV_DispatchThreadID)
     float4x4 previous = object.prevModel;
     if (definition.skinningInstanceSlot != HAIR_INVALID_INDEX && definition.bone != HAIR_INVALID_INDEX)
     {
-        StructuredBuffer<SkinningInstanceGPUInfo> infos = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::SkinningInstanceInfo)];
-        StructuredBuffer<HairRootSkinMatrix> bones = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::BoneTransforms)];
-        const SkinningInstanceGPUInfo info = infos[definition.skinningInstanceSlot];
+        const OrgSkinningInstanceInfo info = HairLoadSkinningInstance(definition.skinningInstanceSlot);
         if (definition.bone < info.boneCount)
         {
-            transform = mul(bones[info.transformOffsetMatrices + definition.bone], object.model);
-            previous = mul(bones[info.previousTransformOffsetMatrices + definition.bone], object.prevModel);
+            transform = mul(HairLoadBoneMatrix(info.transformOffsetMatrices + definition.bone), object.model);
+            previous = mul(HairLoadBoneMatrix(info.previousTransformOffsetMatrices + definition.bone), object.prevModel);
         }
     }
     const HairRodPose start = HairPoseOf(previous, float3(0.0f, 0.0f, 0.0f));

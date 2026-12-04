@@ -1,3 +1,27 @@
+# The hair module: HairCore (groom import, CPU solvers), HairModule (the ORG module: runtime, frame graph extension, commands)
+# and its shaders. This directory is the root of the ORGHair repository: it builds as a subdirectory of a host
+# (BasicRenderer adds it, and binds hair in its own Integrations/Hair/) or on its own against OpenRenderGraph and
+# ORGModuleServices. Nothing here may include a host's headers; HairModuleBoundaryAudit enforces that.
+cmake_minimum_required(VERSION 3.25)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(ORGHair LANGUAGES C CXX)
+    enable_testing()
+    set(CMAKE_CXX_STANDARD 20)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    # Standalone, the module's dependencies come from source trees (the repository's submodules by default).
+    set(ORGHAIR_OPENRENDERGRAPH_DIR "${CMAKE_CURRENT_LIST_DIR}/external/OpenRenderGraph" CACHE PATH "OpenRenderGraph source tree")
+    set(ORGHAIR_MODULE_SERVICES_DIR "${CMAKE_CURRENT_LIST_DIR}/external/ORGModuleServices" CACHE PATH "ORGModuleServices source tree")
+    find_package(nlohmann_json CONFIG REQUIRED)
+    if(NOT TARGET OpenRenderGraph::OpenRenderGraph)
+        add_subdirectory("${ORGHAIR_OPENRENDERGRAPH_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/OpenRenderGraph")
+    endif()
+    if(NOT TARGET ORGModuleServices::ORGModuleServices)
+        add_subdirectory("${ORGHAIR_MODULE_SERVICES_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/ORGModuleServices")
+    endif()
+    set(ORG_MODULE_SERVICES_SHADER_DIR "${ORGHAIR_MODULE_SERVICES_DIR}/shaders")
+endif()
+
 # Alembic (and its Imath) is used only by HairCore's groom importer.
 find_package(Alembic CONFIG REQUIRED)
 if(COMMAND basicrenderer_use_release_library_for_debug)
@@ -47,7 +71,7 @@ add_library(HairCore STATIC
     src/HairFastRest.cpp
     src/HairRodInverse.cpp
     src/ProceduralGroom.cpp)
-add_library(BasicRenderer::HairCore ALIAS HairCore)
+add_library(ORGHair::HairCore ALIAS HairCore)
 target_compile_features(HairCore PUBLIC cxx_std_20)
 target_include_directories(HairCore PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
 # Step S7: the rig sidecar is JSON.
@@ -89,92 +113,164 @@ target_link_libraries(HairLoadProbe PRIVATE HairCore)
 add_executable(HairGroomCheck tools/HairGroomCheck.cpp)
 target_link_libraries(HairGroomCheck PRIVATE HairCore)
 
-# The renderer plugin: runtime, frame graph extension and control commands. It uses the renderer's public headers only.
-add_library(HairPlugin STATIC
+# The module: runtime, frame graph extension and control commands. It reaches its host only through OpenRenderGraph
+# (IRenderGraphExtension, ModuleBindings) and ORGModuleServices (org::modules services, shader interfaces), and the scene
+# through IHairSceneSource (include/Hair/HairSceneSource.h).
+add_library(HairModule STATIC
     include/Hair/HairCommands.h
     include/Hair/HairExtension.h
+    include/Hair/HairFallbackInterfaces.h
     include/Hair/HairRuntime.h
     include/Hair/HairRuntimeGPUTypes.h
+    include/Hair/HairSceneSource.h
     src/HairCommands.cpp
     src/HairExtension.cpp
+    src/HairFallbackInterfaces.cpp
     src/HairGpuBuffers.h
     src/HairRuntime.cpp)
-add_library(BasicRenderer::HairPlugin ALIAS HairPlugin)
-target_compile_features(HairPlugin PUBLIC cxx_std_20)
-target_include_directories(HairPlugin PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
-target_link_libraries(HairPlugin PUBLIC HairCore BasicRenderer::BasicRenderer)
+add_library(ORGHair::HairModule ALIAS HairModule)
+target_compile_features(HairModule PUBLIC cxx_std_20)
+target_include_directories(HairModule PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
+target_link_libraries(HairModule PUBLIC HairCore ORGModuleServices::ORGModuleServices OpenRenderGraph::OpenRenderGraph)
 
-# The shaders are compiled at run time from HairShaders/ in the renderer's runtime root (beside shaders/), with the
-# C++/HLSL headers they share with the plugin in HairShaders/Hair/.
-set(HAIR_SHADER_STAGE_DIR "${CMAKE_BINARY_DIR}/BasicRenderer/HairShaders")
+
+# The shaders are compiled at run time by the host, from a directory it chooses:
+#   <dir>/            the module's shaders (shaders/*.hlsl, *.hlsli)
+#   <dir>/Hair/       the C++/HLSL headers they share with the module (include/Hair/*Shared.h, GPU types)
+#   <dir>/interfaces/ the shader interfaces hair includes (org::modules::IShaderInterfaceService), as the module documents them
+#   <dir>/fallback/   the module's own implementations of them, for hosts that have nothing better (HairFallbackInterfaces.h)
+#   <dir>/ORGModuleServices/Modules/  the OMS module ABI headers the shaders include
+# A host stages its own implementations of the interfaces itself (BasicRenderer: HairShaders/HairHost/).
+set(HAIR_SHADER_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/shaders")
+set(HAIR_SHARED_HEADER_DIR "${CMAKE_CURRENT_LIST_DIR}/include/Hair")
+if(DEFINED ORG_MODULE_SERVICES_SHADER_DIR)
+    set(HAIR_ORG_MODULE_SHADER_DIR "${ORG_MODULE_SERVICES_SHADER_DIR}")
+else()
+    set(HAIR_ORG_MODULE_SHADER_DIR "${CMAKE_CURRENT_LIST_DIR}/../../ORGModuleServices/shaders")
+endif()
 set(HAIR_SHADER_FILES
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairAir.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairAir.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairBsdf.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairCommon.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairCosserat.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairComposite.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairDebugOverlay.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairDrag.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairContact.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairContact.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairGrid.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairGrid.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairGuideLevels.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairGuideSkin.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairHit.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairColliders.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairColliders.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairMeshField.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairMeshField.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairRaster.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairRasterCulled.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairResolve.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairRod.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairRootCheck.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairRootFrame.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSelectEvaluate.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairShade.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairShadeList.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairShadow.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairShading.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSimulate.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSimulateShared.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSimulateBegin.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSimulateEnd.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSimulateTeam.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSimulateOrder.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSimulateSplit.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSimulateSplitKernels.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairSimulateSplitState.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairStructs.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairVolume.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/hairVolume.hlsli")
+    "${HAIR_SHADER_SOURCE_DIR}/hairAir.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairAir.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairBsdf.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairColliders.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairColliders.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairCommon.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairComposite.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairContact.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairContact.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairCosserat.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairDebugOverlay.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairDrag.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairFullscreen.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairGrid.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairGrid.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairGuideLevels.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairGuideSkin.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairHit.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairMeshField.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairMeshField.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairRaster.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairRasterCulled.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairResolve.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairRod.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairRootCheck.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairRootFrame.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSelectEvaluate.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairShade.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairShadeList.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairShading.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairShadow.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSimulate.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSimulateBegin.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSimulateEnd.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSimulateOrder.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSimulateShared.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSimulateSplit.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSimulateSplitKernels.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSimulateSplitState.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairSimulateTeam.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairStructs.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/hairVolume.hlsl"
+    "${HAIR_SHADER_SOURCE_DIR}/hairVolume.hlsli")
+set(HAIR_SHADER_INTERFACE_FILES
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairLighting.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairScene.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairShadowCaster.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairSurfaceRead.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairSurfaceWrite.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairView.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairWind.v1.hlsli")
+set(HAIR_SHADER_FALLBACK_FILES
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairLighting.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairScene.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairSurfaceRead.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairSurfaceWrite.v1.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairView.v1.hlsli")
 set(HAIR_SHADER_SHARED_HEADERS
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairAirShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairBendRowShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairBsdfShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairCosseratShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairDragShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairGPUTypes.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairContactShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairGridShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairInterpShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairLodShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairMeshFieldShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairRodShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairRuntimeGPUTypes.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairScatterShared.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/Hair/HairVolumeShared.h")
-set(HAIR_SHADER_STAGE_STAMP "${CMAKE_CURRENT_BINARY_DIR}/HairShaders.stamp")
-add_custom_command(
-    OUTPUT "${HAIR_SHADER_STAGE_STAMP}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${HAIR_SHADER_STAGE_DIR}/Hair"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_FILES} "${HAIR_SHADER_STAGE_DIR}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_SHARED_HEADERS} "${HAIR_SHADER_STAGE_DIR}/Hair"
-    COMMAND "${CMAKE_COMMAND}" -E touch "${HAIR_SHADER_STAGE_STAMP}"
-    DEPENDS ${HAIR_SHADER_FILES} ${HAIR_SHADER_SHARED_HEADERS}
-    COMMENT "Staging the hair shaders"
-    VERBATIM)
-add_custom_target(HairShaders DEPENDS "${HAIR_SHADER_STAGE_STAMP}")
-add_dependencies(HairPlugin HairShaders)
+    "${HAIR_SHARED_HEADER_DIR}/HairAirShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairBendRowShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairBsdfShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairCosseratShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairDragShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairGPUTypes.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairContactShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairGridShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairInterpShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairLodShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairMeshFieldShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairRodShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairRuntimeGPUTypes.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairScatterShared.h"
+    "${HAIR_SHARED_HEADER_DIR}/HairVolumeShared.h")
+set(HAIR_SHADER_ORG_MODULE_FILES
+    "${HAIR_ORG_MODULE_SHADER_DIR}/Modules/orgModuleAbi.hlsli"
+    "${HAIR_ORG_MODULE_SHADER_DIR}/Modules/orgSceneContracts.hlsli")
+
+# The lists are kept as global properties, because hosts call hair_stage_module_shaders from their own directories.
+foreach(_hairList HAIR_SHADER_FILES HAIR_SHADER_INTERFACE_FILES HAIR_SHADER_FALLBACK_FILES HAIR_SHADER_SHARED_HEADERS
+        HAIR_SHADER_ORG_MODULE_FILES)
+    set_property(GLOBAL PROPERTY ${_hairList} ${${_hairList}})
+endforeach()
+
+# hair_stage_module_shaders(<target> <stage dir>): stages the module's shaders into <stage dir> before <target> builds.
+function(hair_stage_module_shaders target stage_dir)
+    foreach(_hairList HAIR_SHADER_FILES HAIR_SHADER_INTERFACE_FILES HAIR_SHADER_FALLBACK_FILES HAIR_SHADER_SHARED_HEADERS
+            HAIR_SHADER_ORG_MODULE_FILES)
+        get_property(${_hairList} GLOBAL PROPERTY ${_hairList})
+    endforeach()
+    string(MAKE_C_IDENTIFIER "${target}" _id)
+    set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_id}_HairShaders.stamp")
+    set(_fallback_copy)
+    if(HAIR_SHADER_FALLBACK_FILES)
+        set(_fallback_copy COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_FALLBACK_FILES} "${stage_dir}/fallback")
+    endif()
+    add_custom_command(
+        OUTPUT "${_stamp}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/Hair"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/interfaces"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/fallback"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/ORGModuleServices/Modules"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_FILES} "${stage_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_SHARED_HEADERS} "${stage_dir}/Hair"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_INTERFACE_FILES} "${stage_dir}/interfaces"
+        ${_fallback_copy}
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_ORG_MODULE_FILES} "${stage_dir}/ORGModuleServices/Modules"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
+        DEPENDS ${HAIR_SHADER_FILES} ${HAIR_SHADER_SHARED_HEADERS} ${HAIR_SHADER_INTERFACE_FILES} ${HAIR_SHADER_FALLBACK_FILES}
+            ${HAIR_SHADER_ORG_MODULE_FILES}
+        COMMENT "Staging the hair module shaders for ${target}"
+        VERBATIM)
+    add_custom_target(${_id}_HairShaders DEPENDS "${_stamp}")
+    add_dependencies(${target} ${_id}_HairShaders)
+endfunction()
+
+# The second host: hair on plain ORG + OMS, headless, against golden statistics (samples/PlainOrgHost/).
+add_subdirectory(samples/PlainOrgHost)
+
+# The module boundary: the module side names no host header and no host resource (BasicRenderer's Builtin:: names), and
+# HairModule/HairCore link no host library.
+add_test(NAME HairModuleBoundaryAudit
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHAIR_ROOT=${CMAKE_CURRENT_LIST_DIR}"
+        "-DHAIR_LINKS=$<JOIN:$<TARGET_PROPERTY:HairModule,LINK_LIBRARIES>;$<TARGET_PROPERTY:HairCore,LINK_LIBRARIES>,|>"
+        -P "${CMAKE_CURRENT_LIST_DIR}/cmake/HairModuleBoundaryAudit.cmake")

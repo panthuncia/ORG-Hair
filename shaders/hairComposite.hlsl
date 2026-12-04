@@ -18,7 +18,8 @@
 
 #include "HairShaders/hairCommon.hlsli"
 
-// HairCompositePass::Record. The camera, the scene colour and the motion vectors are bound by name.
+// HairCompositePass::Record. The scene colour and the motion vectors are the host's, bound to HairIn::SceneColor and
+// HairIn::SceneMotion; the camera is hair.view.v1's.
 #define HAIR_VISIBILITY UintRootConstant0        // Texture2D<uint64_t>: the nearest layer
 #define HAIR_VISIBLE_CLUSTERS UintRootConstant1  // StructuredBuffer<HairVisibleCluster>
 #define HAIR_FRAME_STATE UintRootConstant2       // StructuredBuffer<HairFrameGPU>
@@ -67,7 +68,7 @@ void HairCompositeCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     StructuredBuffer<HairFrameGPU> frameState = ResourceDescriptorHeap[HAIR_FRAME_STATE];
     StructuredBuffer<uint2> poolColors = ResourceDescriptorHeap[HAIR_POOL_COLORS];
     const HairFrameGPU frame = frameState[0];
-    const Camera camera = HairLoadMainCamera();
+    const OrgCamera camera = HairLoadMainCamera();
 
     // The layer's coverage times 0.25 ^ (2 - layer): the remainder is lit mostly as the farthest layer is.
     static const float kRemainderWeights[HAIR_LAYER_COUNT] = { 0.0625f, 0.25f, 1.0f };
@@ -134,13 +135,13 @@ void HairCompositeCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float alpha = saturate(1.0f - transmittance);
 
     // Premultiplied over the scene colour.
-    RWTexture2D<float4> hdrTarget = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Color::HDRColorTarget)];
+    RWTexture2D<float4> hdrTarget = ResourceDescriptorHeap[ResourceDescriptorIndex(HairIn::SceneColor)];
     const float4 behind = hdrTarget[pixel];
     hdrTarget[pixel] = float4(radiance + behind.rgb * (1.0f - alpha), alpha + behind.a * (1.0f - alpha));
 
     // Hair's motion vector, the nearest layer's: current minus previous position in NDC, both without jitter, as the
     // renderer's own surfaces write it (ComputeClodMotionVectorFromPrevWorld).
-    RWTexture2D<float2> motion = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::Surface::Motion)];
+    RWTexture2D<float2> motion = ResourceDescriptorHeap[ResourceDescriptorIndex(HairIn::SceneMotion)];
     const float4 clip = mul(mul(float4(nearestPosition, 1.0f), camera.view), camera.unjitteredProjection);
     const float4 previousClip = mul(mul(float4(nearestPreviousPosition, 1.0f), camera.prevView), camera.prevUnjitteredProjection);
     const float2 hairMotion = clip.xy / clip.w - previousClip.xy / previousClip.w;

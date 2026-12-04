@@ -111,7 +111,7 @@ void HairRasterCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
     StructuredBuffer<HairPoolVertex> poolVertices = ResourceDescriptorHeap[HAIR_POOL_VERTICES];
     const HairPoolVertex start = poolVertices[row];
     const HairPoolVertex end = poolVertices[row + 1u];
-    const Camera camera = HairLoadMainCamera();
+    const OrgCamera camera = HairLoadMainCamera();
 
     // The main view is a perspective view: clip w is the linear view depth.
     float4 clip0 = mul(float4(start.position, 1.0f), camera.viewProjection);
@@ -175,8 +175,6 @@ void HairRasterCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
     const int majorFirst = (int)clamp(floor(min(major0, major1) - maxHalfWidth), 0.0f, majorLast);
     const int majorEnd = (int)clamp(floor(max(major0, major1) + maxHalfWidth), 0.0f, majorLast);
 
-    Texture2D<uint64_t> opaqueVisibility =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::PrimaryCamera::VisibilityTexture)];
     RWTexture2D<uint64_t> hairVisibility = ResourceDescriptorHeap[HAIR_VISIBILITY];
     RWTexture2D<uint> hairCoverage = ResourceDescriptorHeap[HAIR_COVERAGE];
 
@@ -235,7 +233,7 @@ void HairRasterCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
             }
             // 1 / w is linear on screen.
             const uint depthBits = HairDepthBits(1.0f / lerp(inverseW0, inverseW1, t));
-            if (depthBits >= HairVisKeyDepthBits(opaqueVisibility[pixel]))
+            if (depthBits >= HairVisKeyDepthBits(HairLoadOpaqueKey(pixel)))
             {
                 ++occluded;
                 continue;

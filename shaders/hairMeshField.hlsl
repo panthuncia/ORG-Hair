@@ -99,17 +99,14 @@ void HairMeshSkinCS(uint3 dispatchId : SV_DispatchThreadID)
     float4x4 skin = HairRootIdentity;
     if (field.skinningInstanceSlot != HAIR_INVALID_INDEX)
     {
-        StructuredBuffer<SkinningInstanceGPUInfo> infos =
-            ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::SkinningInstanceInfo)];
-        StructuredBuffer<HairRootSkinMatrix> bones = ResourceDescriptorHeap[ResourceDescriptorIndex(Builtin::SkeletonResources::BoneTransforms)];
-        const SkinningInstanceGPUInfo info = infos[field.skinningInstanceSlot];
+        const OrgSkinningInstanceInfo info = HairLoadSkinningInstance(field.skinningInstanceSlot);
         float4x4 sum = (float4x4)0;
         float total = 0.0f;
         for (uint i = 0u; i < 4u; ++i)
         {
             if (vertex.weights[i] > 0.0f && vertex.joints[i] < info.boneCount)
             {
-                sum += vertex.weights[i] * bones[info.transformOffsetMatrices + vertex.joints[i]];
+                sum += vertex.weights[i] * HairLoadBoneMatrix(info.transformOffsetMatrices + vertex.joints[i]);
                 total += vertex.weights[i];
             }
         }
