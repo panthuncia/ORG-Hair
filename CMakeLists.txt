@@ -103,7 +103,40 @@ add_executable(HairCoreTests
     tests/HairTieTests.cpp
     tests/HairVariationTests.cpp)
 target_link_libraries(HairCoreTests PRIVATE HairCore Alembic::Alembic)
-add_test(NAME HairCoreTests COMMAND HairCoreTests)
+# One ctest test per group (HairCoreTests --group <name>), each its own process, so ctest -j runs them in parallel: the CPU
+# simulations are single-threaded. HairCoreTests.List fails when this list and the executable's (tests/HairCoreTests.cpp,
+# kGroups) disagree.
+set(HAIR_CORE_TEST_GROUPS
+    Core
+    GroomBuilder
+    AlembicGroom
+    Bsdf
+    Scatter
+    Grid
+    Variation
+    Tie
+    MeshField
+    Interp
+    Drag
+    Contact
+    Rod
+    RodPhysics
+    RodContact
+    Cosserat
+    RodRest
+    RodLinger
+    RodStretch
+    RodFriction
+    RodFrames
+    Fast)
+string(REPLACE ";" "," _hair_test_groups "${HAIR_CORE_TEST_GROUPS}")
+add_test(NAME HairCoreTests.List COMMAND HairCoreTests --check-list "${_hair_test_groups}")
+set(_hair_core_tests HairCoreTests.List)
+foreach(_group IN LISTS HAIR_CORE_TEST_GROUPS)
+    add_test(NAME HairCoreTests.${_group} COMMAND HairCoreTests --group ${_group})
+    list(APPEND _hair_core_tests HairCoreTests.${_group})
+endforeach()
+set_tests_properties(${_hair_core_tests} PROPERTIES LABELS Hair)
 
 # Standalone distributed-load experiment. Build explicitly to compare integrators on the same guides.
 add_executable(HairLoadProbe EXCLUDE_FROM_ALL tools/HairLoadProbe.cpp)

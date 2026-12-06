@@ -561,8 +561,99 @@ namespace {
 
 } // namespace
 
-int main()
+namespace {
+
+    // The checks of this file: the generators, the .hair reader and groom validation.
+    int RunHairCoreChecks()
+    {
+        const int before = g_failures;
+        TestSphereCapGenerator();
+        TestGeneratorDeterminism();
+        TestTriangleGenerator();
+        TestGeneratorDroop();
+        TestHairFileReader();
+        TestValidateGroomSource();
+        return std::exchange(g_failures, before) - before;
+    }
+
+    struct TestGroup {
+        const char* name;
+        int (*run)(); // the group's failed check count
+    };
+
+    // Every group, in the order a full run takes them. ctest runs each in its own process (--group, Plugins/Hair/CMakeLists.txt);
+    // HairCoreTests.List checks the two lists agree.
+    const TestGroup kGroups[] = {
+        { "Core", RunHairCoreChecks },
+        { "GroomBuilder", RunGroomBuilderTests },
+        { "AlembicGroom", RunAlembicGroomTests },
+        { "Bsdf", RunHairBsdfTests },
+        { "Scatter", RunHairScatterTests },
+        { "Grid", RunHairGridTests },
+        { "Variation", RunHairVariationTests },
+        { "Tie", RunHairTieTests },
+        { "MeshField", RunHairMeshFieldTests },
+        { "Interp", RunHairInterpTests },
+        { "Drag", RunHairDragTests },
+        { "Contact", RunHairContactTests },
+        { "Rod", RunHairRodTests },
+        { "RodPhysics", RunHairRodPhysicsTests },
+        { "RodContact", RunHairRodContactTests },
+        { "Cosserat", RunHairCosseratTests },
+        { "RodRest", RunHairRodRestTests },
+        { "RodLinger", RunHairRodLingerTests },
+        { "RodStretch", RunHairRodStretchTests },
+        { "RodFriction", RunHairRodFrictionTests },
+        { "RodFrames", RunHairRodFramesTests },
+        { "Fast", RunHairFastTests },
+    };
+
+} // namespace
+
+// HairCoreTests [--group <name>]... [--list] [--check-list <name;name;...>]
+//   --group       runs only the named groups (repeatable); the HAIR_*_ONLY variables below still select one group as before.
+//   --list        prints every group's name, one per line.
+//   --check-list  fails unless the list (separated by ';' or ',') names exactly the groups here: ctest's registration check.
+int main(int argc, char** argv)
 {
+    std::vector<std::string> only;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--list") {
+            for (const TestGroup& group : kGroups) std::cout << group.name << "\n";
+            return 0;
+        }
+        if (arg == "--check-list" && i + 1 < argc) {
+            std::vector<std::string> expected;
+            std::string item;
+            for (const char* c = argv[++i];; ++c) {
+                if (*c == ';' || *c == ',' || *c == 0) {
+                    if (!item.empty()) expected.push_back(item);
+                    item.clear();
+                    if (*c == 0) break;
+                }
+                else item += *c;
+            }
+            int mismatches = 0;
+            for (const TestGroup& group : kGroups)
+                if (std::find(expected.begin(), expected.end(), group.name) == expected.end()) {
+                    std::cerr << "test group " << group.name << " is not registered with ctest (Plugins/Hair/CMakeLists.txt)\n";
+                    ++mismatches;
+                }
+            for (const std::string& name : expected)
+                if (std::none_of(std::begin(kGroups), std::end(kGroups), [&](const TestGroup& g) { return name == g.name; })) {
+                    std::cerr << "ctest names " << name << ", which is not a test group\n";
+                    ++mismatches;
+                }
+            return mismatches == 0 ? 0 : 1;
+        }
+        if (arg == "--group" && i + 1 < argc) {
+            only.emplace_back(argv[++i]);
+            continue;
+        }
+        std::cerr << "unknown argument: " << arg << "\n";
+        return 2;
+    }
     // Step S4c's options on for every CPU rod test (HairRodCpu.h's RodSettings defaults): contact admission, fold-aware bend.
     br::hair::rodcpu::g_defaultFriction = std::getenv("HAIR_ROD_TEST_FRICTION") != nullptr && std::atoi(std::getenv("HAIR_ROD_TEST_FRICTION")) != 0;
     br::hair::rodcpu::g_defaultPullSolve = std::getenv("HAIR_ROD_TEST_PULL_SOLVE") != nullptr && std::atoi(std::getenv("HAIR_ROD_TEST_PULL_SOLVE")) != 0;
@@ -659,33 +750,20 @@ int main()
         std::cout << (failures == 0 ? "rod rest tests passed\n" : "rod rest tests failed\n");
         return failures == 0 ? 0 : 1;
     }
-    TestSphereCapGenerator();
-    TestGeneratorDeterminism();
-    TestTriangleGenerator();
-    TestGeneratorDroop();
-    TestHairFileReader();
-    TestValidateGroomSource();
-    g_failures += RunGroomBuilderTests();
-    g_failures += RunAlembicGroomTests();
-    g_failures += RunHairBsdfTests();
-    g_failures += RunHairScatterTests();
-    g_failures += RunHairGridTests();
-    g_failures += RunHairVariationTests();
-    g_failures += RunHairTieTests();
-    g_failures += RunHairMeshFieldTests();
-    g_failures += RunHairInterpTests();
-    g_failures += RunHairDragTests();
-    g_failures += RunHairContactTests();
-    g_failures += RunHairRodTests();
-    g_failures += RunHairRodPhysicsTests();
-    g_failures += RunHairRodContactTests();
-    g_failures += RunHairCosseratTests();
-    g_failures += RunHairRodRestTests();
-    g_failures += RunHairRodLingerTests();
-    g_failures += RunHairRodStretchTests();
-    g_failures += RunHairRodFrictionTests();
-    g_failures += RunHairRodFramesTests();
-    g_failures += RunHairFastTests();
+    if (!only.empty()) {
+        // The named groups alone (ctest runs each group in its own process, so they run in parallel).
+        for (const std::string& name : only) {
+            const auto group = std::find_if(std::begin(kGroups), std::end(kGroups), [&](const TestGroup& g) { return name == g.name; });
+            if (group == std::end(kGroups)) {
+                std::cerr << "no test group " << name << " (see --list)\n";
+                return 2;
+            }
+            g_failures += group->run();
+        }
+    }
+    else {
+        for (const TestGroup& group : kGroups) g_failures += group.run();
+    }
 
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";
