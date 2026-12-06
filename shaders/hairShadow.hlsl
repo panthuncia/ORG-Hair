@@ -1,5 +1,5 @@
-// Hair in the sun's virtual shadow map: the passes HairExtension gives the shadow map as a caster provider
-// (Extensions/VirtualShadowCasterProvider.h). The shadow map's views, pages and depth write are the host's, reached through
+// Hair in the sun's virtual shadow map: the passes HairExtension gives the shadow map as a writer of it
+// (BasicRenderer: vsm::IWriter, VSM/VsmWriter.h). The shadow map's views, pages and depth write are the host's, reached through
 // the hair.shadowcaster.v1 interface (interfaces/hairShadowCaster.v1.hlsli). They run after the shadow map has decided which pages take depth this
 // frame, and before anything looks a shadow up.
 //

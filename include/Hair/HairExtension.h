@@ -64,7 +64,7 @@ public:
     virtual bool ReadFrameInputs(const org::IHostExecutionData* hostData, HairFrameInputs& out) const = 0;
 };
 
-// The host's virtual shadow map as hair's shadow passes draw into it (BasicRenderer: VirtualShadowCasterBuildContext).
+// The host's virtual shadow map as hair's shadow passes draw into it (BasicRenderer: vsm::WriterContext).
 struct HairShadowTargets {
     std::shared_ptr<org::PixelBuffer> pageTable;
     std::shared_ptr<org::PixelBuffer> staticPhysicalPages;
