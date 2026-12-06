@@ -1236,7 +1236,7 @@ public:
         m_declarer.Declare(builder, kHairSceneInterface);
         m_declarer.Declare(builder, kHairShadowCasterInterface);
         bindings.clipmaps = builder.ShaderResource(m_context.clipmapInfo).View();
-        bindings.shadowCameras = builder.ShaderResource(m_context.compactShadowCameras).View();
+        bindings.shadowCameras = builder.ShaderResource(m_context.sliceCameras).View();
         bindings.staticBlocks = builder.ShaderResource(m_context.staticActiveBlockMetadata).View();
         bindings.dynamicBlocks = builder.ShaderResource(m_context.dynamicActiveBlockMetadata).View();
         if (const auto* buffers = DeclareBuffers()) {
@@ -1311,7 +1311,7 @@ public:
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairShadowCasterInterface);
         bindings.clipmaps = builder.ShaderResource(m_context.clipmapInfo).View();
-        bindings.shadowCameras = builder.ShaderResource(m_context.compactShadowCameras).View();
+        bindings.shadowCameras = builder.ShaderResource(m_context.sliceCameras).View();
         bindings.statistics = builder.ShaderResource(m_context.statistics).View();
         bindings.pageTable = builder.UnorderedAccess(m_context.pageTable,
             org::UavView{ static_cast<std::uint32_t>(org::UAVViewType::Texture2DArrayFull) }).View();

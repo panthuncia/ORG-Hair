@@ -70,7 +70,7 @@ struct HairShadowTargets {
     std::shared_ptr<org::PixelBuffer> staticPhysicalPages;
     std::shared_ptr<org::PixelBuffer> dynamicPhysicalPages;
     std::shared_ptr<org::Buffer> clipmapInfo;
-    std::shared_ptr<org::Buffer> compactShadowCameras;
+    std::shared_ptr<org::Buffer> sliceCameras;
     std::shared_ptr<org::Buffer> staticActiveBlockMetadata;
     std::shared_ptr<org::Buffer> dynamicActiveBlockMetadata;
     std::shared_ptr<org::Buffer> statistics;
