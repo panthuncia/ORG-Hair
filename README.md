@@ -8,7 +8,9 @@ The module reaches its host only through:
 - OpenRenderGraph: `IRenderGraphExtension`, and `org::ModuleBindings`, which map hair's logical resource names
   (`HairIn::*`), symbolic anchors (`vis.*`, `shading.*`, `post.*`) and symbolic epochs onto the host's;
 - ORGModuleServices: the `org::modules` services (pipelines, settings, commands, readback, device info, upscaler hints)
-  and the shader interfaces in `shaders/interfaces/`, which the host implements in HLSL;
+  and the shader interfaces in `shaders/interfaces/`, which the host implements in HLSL. The view, scene and surface-read
+  implementations read `HairIn::` imports that hair's passes declare. The lighting and surface-write ones list what they
+  read and write;
 - `IHairSceneSource` (`include/Hair/HairSceneSource.h`), for attach targets, transforms, skinning and collision meshes.
 
 `HairModuleBoundaryAudit` fails if anything here includes a host header, names a host resource or links a host library.

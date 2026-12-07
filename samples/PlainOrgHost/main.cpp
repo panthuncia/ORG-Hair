@@ -96,8 +96,8 @@ constexpr float kFovRadians = 1.0471975512f; // 60 degrees, vertical
 constexpr float kNear = 0.05f;
 constexpr float kFar = 100.0f;
 
-// The host's resources. Hair names the first four by its logical names (ModuleBindings); the fallback interfaces name the
-// HairHost:: buffers directly (HairFallbackInterfaces.h).
+// The host's resources. Hair names them by its logical names, bound in HairBindings; the fallback lighting names
+// HairHost::Lighting directly (HairFallbackInterfaces.h).
 constexpr const char* kHostSceneColor = "Host::SceneColor";
 constexpr const char* kHostMotion = "Host::Motion";
 constexpr const char* kHostProjectedDepth = "Host::ProjectedDepth";
@@ -548,6 +548,15 @@ org::ModuleBindings HairBindings()
         { kHairSceneMotion, kHostMotion },
         { kHairProjectedDepth, kHostProjectedDepth },
         { kHairPresentation, kHostPresentation },
+        // What the fallback view and scene read, registered under the fallback names (HairFallbackInterfaces.h).
+        { kHairCameras, kHairFallbackCamera },
+        { kHairInstanceTransforms, kHairFallbackInstanceTransforms },
+        { kHairSkinningInstances, kHairFallbackSkinningInstances },
+        { kHairBoneMatrices, kHairFallbackBoneMatrices },
+        { kHairFrame, "" },
+        { kHairLinearDepth, "" },
+        { kHairDeviceDepth, "" },
+        { kHairNormalRoughness, "" },
         { kHairOpaqueVisibility, "" },
         { kHairWindFrameState, "" },
         { kHairWindFieldSlice0, "" },

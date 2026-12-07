@@ -21,9 +21,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -85,9 +87,48 @@ std::wstring Widen(const std::string& text) { return std::wstring(text.begin(), 
 
 // What a pass's declaration takes from the host: its shader interfaces, whose defines go to every pipeline it declares
 // after Begin, and the pipelines themselves.
+// What the view, scene and surface-read interfaces read: hair's imports, declared by hair under its own names (the host binds
+// them to its resources). An optional one is declared only when the host bound it. Null for an interface whose resources the
+// host lists (lighting, surface write).
+const std::vector<org::modules::ShaderInterfaceResource>* HairImportsOf(std::string_view id)
+{
+    using Access = org::modules::ShaderInterfaceAccess;
+    const auto make = [](const char* name, Access access, bool optional = false,
+                          std::optional<std::pair<std::uint32_t, std::uint32_t>> mips = std::nullopt) {
+        org::modules::ShaderInterfaceResource resource;
+        resource.name = name;
+        resource.access = access;
+        resource.optional = optional;
+        resource.mips = mips;
+        return resource;
+    };
+    static const std::vector<org::modules::ShaderInterfaceResource> view = {
+        make(kHairCameras, Access::ShaderResource),
+        make(kHairFrame, Access::ConstantBuffer, true),
+    };
+    static const std::vector<org::modules::ShaderInterfaceResource> scene = {
+        make(kHairInstanceTransforms, Access::ShaderResource),
+        make(kHairSkinningInstances, Access::ShaderResource),
+        make(kHairBoneMatrices, Access::ShaderResource),
+    };
+    static const std::vector<org::modules::ShaderInterfaceResource> surfaceRead = {
+        make(kHairLinearDepth, Access::ShaderResource, true, std::pair<std::uint32_t, std::uint32_t>{ 0u, 1u }),
+        make(kHairProjectedDepth, Access::ShaderResource),
+        make(kHairDeviceDepth, Access::ShaderResource, true),
+        make(kHairSceneMotion, Access::ShaderResource),
+        make(kHairNormalRoughness, Access::ShaderResource, true),
+    };
+    if (id == kHairViewInterface) return &view;
+    if (id == kHairSceneInterface) return &scene;
+    if (id == kHairSurfaceReadInterface) return &surfaceRead;
+    return nullptr;
+}
+
 class HairPassDeclarer {
 public:
-    HairPassDeclarer(std::shared_ptr<const PassHost> host, org::RenderGraph* graph) : m_host(std::move(host)), m_graph(graph) {}
+    HairPassDeclarer(std::shared_ptr<const PassHost> host, org::RenderGraph* graph,
+        std::shared_ptr<const std::vector<std::string>> unboundImports)
+        : m_host(std::move(host)), m_graph(graph), m_unboundImports(std::move(unboundImports)) {}
 
     const PassHost& Host() const { return *m_host; }
     org::RenderGraph* Graph() const { return m_graph; }
@@ -152,19 +193,25 @@ public:
         return m_host->pipelines ? m_host->pipelines->DeclareCommandSignature(desc) : org::modules::ModuleCommandSignature{};
     }
 
-    // Declares the resources an interface found by Begin lists, each with its access and mips. An optional one (every one,
-    // with allOptional) is declared only when the graph has it. Nothing takes a view of them: the host's HLSL names them.
-    // includeOptional false leaves out the optional ones (a pass that reads them only while a host feature is on). A
-    // resource two interfaces of the pass list (the camera, the frame constants) is declared once, by the first.
+    // Declares what an interface found by Begin reads, each with its access and mips: hair's imports for the view, scene and
+    // surface-read interfaces (HairImportsOf), the host's list for the others. An optional one (every one, with allOptional)
+    // is declared only when the graph has it. Nothing takes a view of them: the host's HLSL names them. includeOptional false
+    // leaves out the optional ones (a pass that reads them only while a host feature is on). A resource two interfaces of the
+    // pass list is declared once, by the first.
     void Declare(org::PassBuilder& builder, std::string_view id, bool allOptional = false,
         bool includeOptional = true) const
     {
         const org::modules::ShaderInterface* shaderInterface = Find(id);
         if (!shaderInterface) return;
-        for (std::size_t index = 0u; index < shaderInterface->resources.size(); ++index) {
-            const auto& resource = shaderInterface->resources[index];
+        const auto* imports = HairImportsOf(id);
+        const auto& resources = imports ? *imports : shaderInterface->resources;
+        for (std::size_t index = 0u; index < resources.size(); ++index) {
+            const auto& resource = resources[index];
             const org::ResourceIdentifier identifier{ resource.name };
             if (resource.optional && !includeOptional) continue;
+            // An optional import the host left unbound cannot be looked up.
+            if (imports && resource.optional && m_unboundImports && std::ranges::find(*m_unboundImports, resource.name) != m_unboundImports->end())
+                continue;
             if ((resource.optional || allOptional) && (!m_graph || !m_graph->RequestResourcePtr(identifier, true))) continue;
             if (std::ranges::find(m_declaredNames, resource.name) != m_declaredNames.end()) continue;
             m_declaredNames.push_back(resource.name);
@@ -189,6 +236,7 @@ public:
 private:
     std::shared_ptr<const PassHost> m_host;
     org::RenderGraph* m_graph = nullptr;
+    std::shared_ptr<const std::vector<std::string>> m_unboundImports; // HairPassContext::unboundImports
     std::vector<org::modules::PipelineShaderDefine> m_defines;
     std::vector<std::pair<std::string, const org::modules::ShaderInterface*>> m_found;
     mutable std::vector<std::string> m_declaredNames;  // this pass's, so far
@@ -200,7 +248,20 @@ struct HairPassContext {
     std::shared_ptr<const PassHost> host;
     org::RenderGraph* graph = nullptr;   // the graph the pass is built for, which owns it
     bool opaqueVisibility = false;       // kHairOpaqueVisibility is bound (RenderGraph::IsModuleImportBound)
+    std::shared_ptr<const std::vector<std::string>> unboundImports; // the optional imports of HairImportsOf the host left unbound
 };
+
+// The optional imports HairImportsOf lists that `graph` has no binding for, for HairPassContext::unboundImports.
+std::shared_ptr<const std::vector<std::string>> UnboundHairImports(const org::RenderGraph* graph, const org::IRenderGraphExtension& extension)
+{
+    auto unbound = std::make_shared<std::vector<std::string>>();
+    for (const std::string_view id : { kHairViewInterface, kHairSceneInterface, kHairSurfaceReadInterface }) {
+        for (const auto& resource : *HairImportsOf(id)) {
+            if (resource.optional && (!graph || !graph->IsModuleImportBound(extension, resource.name))) unbound->push_back(resource.name);
+        }
+    }
+    return unbound;
+}
 
 // What a frame's Record needs from the runtime. The passes take it in Prepare, after every pass's Update.
 struct HairPassFrame {
@@ -255,7 +316,7 @@ template<class Derived, class Bindings>
 class HairPass : public org::TypedRenderGraphPass<Derived, HairPassFrame, Bindings>, public org::IDynamicDeclaredResources {
 public:
     explicit HairPass(HairPassContext context)
-        : m_runtime(std::move(context.runtime)), m_declarer(std::move(context.host), context.graph), m_opaqueVisibility(context.opaqueVisibility) {}
+        : m_runtime(std::move(context.runtime)), m_declarer(std::move(context.host), context.graph, std::move(context.unboundImports)), m_opaqueVisibility(context.opaqueVisibility) {}
     void Initialize() {}
 
     bool DeclaredResourcesChanged() const override { return m_declared != m_runtime->GpuBuffers(); }
@@ -1854,7 +1915,7 @@ class HairShadePass final : public org::TypedRenderGraphPass<HairShadePass, Hair
                             public org::IDynamicDeclaredResources {
 public:
     HairShadePass(HairPassContext context, std::shared_ptr<const HairExtension::ShadowMap> shadowMap)
-        : m_runtime(std::move(context.runtime)), m_shadowMap(std::move(shadowMap)), m_declarer(std::move(context.host), context.graph) {}
+        : m_runtime(std::move(context.runtime)), m_shadowMap(std::move(shadowMap)), m_declarer(std::move(context.host), context.graph, std::move(context.unboundImports)) {}
     void Initialize() {}
 
     bool DeclaredResourcesChanged() const override { return m_declared != m_runtime->GpuBuffers(); }
@@ -2213,6 +2274,14 @@ HairExtension::HairExtension(std::shared_ptr<HairRuntime> runtime, org::modules:
         { kHairSceneMotion, true, std::nullopt, std::nullopt },
         { kHairProjectedDepth, true, std::nullopt, std::nullopt },
         { kHairPresentation, true, std::nullopt, std::nullopt },
+        { kHairCameras, true, std::nullopt, std::nullopt },
+        { kHairFrame, false, std::nullopt, std::nullopt },
+        { kHairInstanceTransforms, true, std::nullopt, std::nullopt },
+        { kHairSkinningInstances, true, std::nullopt, std::nullopt },
+        { kHairBoneMatrices, true, std::nullopt, std::nullopt },
+        { kHairLinearDepth, false, std::nullopt, std::nullopt },
+        { kHairDeviceDepth, false, std::nullopt, std::nullopt },
+        { kHairNormalRoughness, false, std::nullopt, std::nullopt },
         { kHairWindFrameState, false, std::nullopt, std::nullopt },
         { kHairWindFieldSlice0, false, std::nullopt, std::nullopt },
         { kHairWindFieldSlice1, false, std::nullopt, std::nullopt },
@@ -2235,7 +2304,7 @@ void HairExtension::GatherStructuralPasses(org::RenderGraph& rg, std::vector<org
 {
     m_graph = &rg;
     if (!m_host->pipelines || !m_host->frames) return;
-    const HairPassContext context{ m_runtime, m_host, &rg, rg.IsModuleImportBound(*this, kHairOpaqueVisibility) };
+    const HairPassContext context{ m_runtime, m_host, &rg, rg.IsModuleImportBound(*this, kHairOpaqueVisibility), UnboundHairImports(&rg, *this) };
     // Before culling, where procedural wind writes its palettes. Selection and evaluation need the main view's camera and
     // the entities' transforms, and nothing of the frame's opaque geometry. Evaluation is last: it draws the strands
     // selection chose from the guide state the two simulation passes leave.
@@ -2344,7 +2413,7 @@ void HairExtension::GatherShadowRasterPasses(const HairShadowTargets& targets, c
 {
     m_shadowMap->staticPages = targets.staticPhysicalPages;
     if (!m_host->pipelines || !m_host->frames) return;
-    const HairPassContext context{ m_runtime, m_host, m_graph, false };
+    const HairPassContext context{ m_runtime, m_host, m_graph, false, UnboundHairImports(m_graph, *this) };
     // Once the shadow map knows the pages it draws this frame: select against them, evaluate what was kept, draw it.
     add(org::ExternalPassDesc::Compute("Hair::ShadowSelect", std::make_shared<HairShadowSelectPass>(context, targets)));
     add(org::ExternalPassDesc::Compute("Hair::ShadowEvaluate", std::make_shared<HairEvaluatePass>(context, true)));

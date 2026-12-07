@@ -4,8 +4,9 @@
 // Shader interface hair.scene.v1: the host's object transforms and skinning, for the passes that place roots, colliders and
 // mesh fields on the entities they follow. IHairSceneSource gives the CPU the row and slot these functions take.
 //
-// The host implements the functions below in HairHost/hairScene.v1.hlsli and lists the resources they read with its
-// IShaderInterfaceService; a pass whose shader includes this header declares them.
+// The host implements the functions below in HairHost/hairScene.v1.hlsli. They read hair's imports
+// HairIn::InstanceTransforms, HairIn::SkinningInstances and HairIn::BoneMatrices (HairExtension.h), by those names or by
+// the names the host binds them to; a pass whose shader includes this header declares them.
 //
 // OrgInstanceTransform HairLoadInstanceTransform(uint row)
 //     Row `row` of the host's per-instance transforms (HairInstanceGPU::perObjectIndex,

@@ -4,8 +4,9 @@
 // Shader interface hair.surface.read.v1: reads back what hair.surface.write.v1 wrote, for hair.probe (HairProbeCS,
 // hairResolve.hlsl), which checks the frame's targets at hair pixels.
 //
-// The host implements the functions below in HairHost/hairSurfaceRead.v1.hlsli and lists the resources they read with its
-// IShaderInterfaceService; the probe pass declares them.
+// The host implements the functions below in HairHost/hairSurfaceRead.v1.hlsli. They read hair's imports
+// HairIn::ProjectedDepth and HairIn::SceneMotion and, when the host binds them, HairIn::LinearDepth (mip 0),
+// HairIn::DeviceDepth and HairIn::NormalRoughness (HairExtension.h); the probe pass declares them.
 //
 // float HairSurfaceReadLinearDepth(uint2 pixel)
 // float HairSurfaceReadProjectedDepth(uint2 pixel)   the device depth the host's later passes read

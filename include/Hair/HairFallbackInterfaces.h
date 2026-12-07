@@ -2,17 +2,19 @@
 
 // The module's own implementations of the shader interfaces hair includes (HairExtension.h: hair.view.v1 and the rest), for
 // a host that has nothing better: a plain-ORG host, a test, a sample (samples/PlainOrgHost). Their HLSL is in
-// shaders/fallback/, staged as <shader dir>/fallback/ (hair_stage_module_shaders). They read buffers the host registers in
-// its graph under the names below, in the shapes orgSceneContracts.hlsli gives them:
-// - hair.view.v1: element 0 of kHairFallbackCamera (org::modules::scene::Camera), whose depthResY is the render height;
-// - hair.scene.v1: kHairFallbackInstanceTransforms (a scene::InstanceTransformPrefix per transform row),
-//   kHairFallbackSkinningInstances (scene::SkinningInstanceInfo) and kHairFallbackBoneMatrices (scene::BoneMatrix);
-// - hair.lighting.v1: element 0 of kHairFallbackLighting (HairFallbackLightingGPU): one directional sun and a constant
-//   ambient term, unshadowed;
+// shaders/fallback/, staged as <shader dir>/fallback/ (hair_stage_module_shaders). They read these buffers, in the shapes
+// orgSceneContracts.hlsli gives them:
+// - hair.view.v1: element 0 of hair's import kHairCameras (org::modules::scene::Camera), whose depthResY is the render
+//   height. kHairFrame is not read;
+// - hair.scene.v1: the imports kHairInstanceTransforms (a scene::InstanceTransformPrefix per transform row),
+//   kHairSkinningInstances (scene::SkinningInstanceInfo) and kHairBoneMatrices (scene::BoneMatrix);
+// - hair.lighting.v1: element 0 of kHairFallbackLighting (HairFallbackLightingGPU), which the host registers under that
+//   name: one directional sun and a constant ambient term, unshadowed;
 // - hair.surface.write.v1 and hair.surface.read.v1: nothing is written or read, so hair shows only on the layered path
 //   (HairRenderPath::Layered).
 // hair.shadowcaster.v1 and hair.wind.v1 have no fallback: hair then casts no shadow and feels no wind field.
-// Each buffer is a structured buffer with a shader resource view of its element size.
+// Each buffer is a structured buffer with a shader resource view of its element size. The host binds the imports in its
+// ModuleBindings, for instance to the kHairFallback* names below (samples/PlainOrgHost does).
 
 #include <cstdint>
 #include <filesystem>

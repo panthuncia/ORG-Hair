@@ -54,9 +54,9 @@ void RegisterFallbackHairShaderInterfaces(org::modules::IShaderInterfaceService&
         org::services::RegisterShaderIncludePrefix("ORGModuleServices/", shaderDir / "ORGModuleServices");
     }
 
-    Register(interfaces, kHairViewInterface, "HairHost/hairView.v1.hlsli", { Srv(kHairFallbackCamera) });
-    Register(interfaces, kHairSceneInterface, "HairHost/hairScene.v1.hlsli",
-        { Srv(kHairFallbackInstanceTransforms), Srv(kHairFallbackSkinningInstances), Srv(kHairFallbackBoneMatrices) });
+    // View and scene read hair's imports, which hair's passes declare; lighting reads a buffer of the host's.
+    Register(interfaces, kHairViewInterface, "HairHost/hairView.v1.hlsli", {});
+    Register(interfaces, kHairSceneInterface, "HairHost/hairScene.v1.hlsli", {});
     Register(interfaces, kHairLightingInterface, "HairHost/hairLighting.v1.hlsli", { Srv(kHairFallbackLighting) });
     Register(interfaces, kHairSurfaceWriteInterface, "HairHost/hairSurfaceWrite.v1.hlsli", {});
     Register(interfaces, kHairSurfaceReadInterface, "HairHost/hairSurfaceRead.v1.hlsli", {});

@@ -4,8 +4,9 @@
 // Shader interface hair.view.v1: the host's main view, for every hair pass that reads the camera or the frame.
 //
 // The host implements the functions below in HairHost/hairView.v1.hlsli (a path under its HairHost/ include prefix) and
-// registers the interface with IShaderInterfaceService, listing the resources its implementation reads. A hair pass
-// whose shader includes this header declares those resources and adds the interface's defines.
+// registers the interface with IShaderInterfaceService. The implementation reads hair's imports HairIn::Cameras and,
+// when the host binds it, HairIn::Frame (HairExtension.h), by those names or by the names the host binds them to. A hair
+// pass whose shader includes this header declares them and adds the interface's defines.
 //
 // OrgCamera HairLoadCamera()
 //     The main camera: the one the host's opaque visibility (HairIn::OpaqueVisibility) was rasterized with, in the
