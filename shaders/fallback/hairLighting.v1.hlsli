@@ -50,7 +50,7 @@ HairFallbackLighting HairFallbackLoadLighting()
     return lighting[0];
 }
 
-HairLightingOptions HairLightingLoadOptions()
+HairLightingOptions HairLightingLoadOptions(bool shadowMaps, bool punctualLights)
 {
     return (HairLightingOptions)0;
 }

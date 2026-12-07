@@ -53,13 +53,6 @@ using PassHost = HairExtension::PassHost;
 constexpr std::uint32_t kThreadsPerGroup = 64u;     // every hair compute shader's numthreads
 constexpr std::uint32_t kRasterGroupsPerRow = 1024u; // hairRaster.hlsl: a dispatch dimension stays under 65536
 
-// The lighting switches the shade pass gives hair.lighting.v1 in its root constants (the host's light loop reads them there):
-// the shadowing mode (SHADOWING_MODE_*: 0 none, 1 the virtual shadow map) and whether punctual lights are lit.
-constexpr std::uint32_t kShadeShadowingModeConstant = 24u;
-constexpr std::uint32_t kShadeEnablePunctualLightsConstant = 25u;
-constexpr std::uint32_t kShadowingModeNone = 0u;
-constexpr std::uint32_t kShadowingModeVirtualShadowMaps = 1u;
-
 // The symbolic anchors and epochs hair places its passes against; the host binds them (ModuleBindings).
 constexpr const char* kAnchorBeforeCulling = "vis.before-culling";
 constexpr const char* kAnchorStreamingBegin = "vis.streaming-begin";
@@ -1947,14 +1940,13 @@ public:
         constants[7] = bindings.width;
         constants[8] = bindings.height;
         constants[9] = kRasterGroupsPerRow;
-        constants[10] = frame.environment ? 1u : 0u; // HAIR_SHADE_FLAG_ENVIRONMENT
+        // HAIR_SHADE_FLAG_ENVIRONMENT, _SHADOW_MAPS, _PUNCTUAL_LIGHTS: hairShade.hlsl gives the last two to HairLightingLoadOptions.
+        constants[10] = (frame.environment ? 1u : 0u) | (bindings.shadowMaps ? 2u : 0u) | (bindings.punctualLights ? 4u : 0u);
         constants[11] = recording.Index(bindings.shadeList);
         constants[12] = recording.Index(bindings.volumes);
         constants[13] = recording.Index(bindings.voxels);
         constants[14] = recording.Index(bindings.scatterTables);
         constants[15] = bindings.hasShadowStaticPages ? recording.Index(bindings.shadowStaticPages) : HAIR_INVALID_INDEX;
-        constants[kShadeShadowingModeConstant] = bindings.shadowMaps ? kShadowingModeVirtualShadowMaps : kShadowingModeNone;
-        constants[kShadeEnablePunctualLightsConstant] = bindings.punctualLights ? 1u : 0u;
         org::modules::record::DispatchCompute(recording, bindings.pipeline, constants, (std::min)(groups, kRasterGroupsPerRow),
             (groups + kRasterGroupsPerRow - 1u) / kRasterGroupsPerRow);
     }

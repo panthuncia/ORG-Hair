@@ -47,8 +47,7 @@
 #include "HairShaders/hairVolume.hlsli"
 
 // HairShadePass::Record. The camera, the lights, the environment and the shadow map are the host's (hair.view.v1,
-// hair.lighting.v1); in BasicRenderer root constants 24 and 25 are the lighting switches (MiscShadowingMode,
-// MiscEnablePunctualLights).
+// hair.lighting.v1); the lighting switches are HAIR_SHADE_FLAGS bits, which the shade gives HairLightingLoadOptions.
 #define HAIR_FRAME_STATE UintRootConstant0       // StructuredBuffer<HairFrameGPU>
 #define HAIR_COUNTERS UintRootConstant1          // RWStructuredBuffer<uint>
 #define HAIR_VISIBLE_CLUSTERS UintRootConstant2  // StructuredBuffer<HairVisibleCluster>
@@ -61,6 +60,8 @@
 #define HAIR_GROUPS_PER_ROW UintRootConstant9    // the dispatch is this many groups wide
 #define HAIR_SHADE_FLAGS UintRootConstant10
 #define HAIR_SHADE_FLAG_ENVIRONMENT 1u           // the frame has image-based lighting: add the environment term
+#define HAIR_SHADE_FLAG_SHADOW_MAPS 2u           // the host's shadow map answers occlusion
+#define HAIR_SHADE_FLAG_PUNCTUAL_LIGHTS 4u       // analytic lights are lit
 #define HAIR_SHADE_LIST UintRootConstant11       // StructuredBuffer<uint>: the pool rows to light
 #define HAIR_VOLUMES UintRootConstant12          // StructuredBuffer<HairVolumeGPU>: the density volumes, one row per instance
 #define HAIR_VOXELS UintRootConstant13           // StructuredBuffer<uint>: their voxels
@@ -303,7 +304,8 @@ void HairShadeCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
 
     // The lighting switches, as the host gives them. A host without a shadow map, or with lighting hair has no entry in,
     // turns punctual lights or shadow maps off here.
-    HairLightingOptions options = HairLightingLoadOptions();
+    HairLightingOptions options = HairLightingLoadOptions(
+        (HAIR_SHADE_FLAGS & HAIR_SHADE_FLAG_SHADOW_MAPS) != 0u, (HAIR_SHADE_FLAGS & HAIR_SHADE_FLAG_PUNCTUAL_LIGHTS) != 0u);
     HairLightingLookups lookups = HairLightingInitLookups();
     float3 color = 0.0f.xxx;
     const uint lobeMask = frame.shadeMask & HAIR_LOBE_ALL;

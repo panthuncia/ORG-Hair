@@ -16,7 +16,8 @@
 //     HairLightGridRange   the lights of a receiver's light grid cell
 //
 // Switches and bookkeeping:
-//     HairLightingOptions HairLightingLoadOptions()
+//     HairLightingOptions HairLightingLoadOptions(bool shadowMaps, bool punctualLights)
+//                                                     the frame's switches, as the shade pass passes them (HAIR_SHADE_FLAGS)
 //     bool HairLightingPunctualLightsEnabled(HairLightingOptions options)   false: no analytic light reaches anything
 //     bool HairLightingShadowMapsEnabled(HairLightingOptions options)       the host's shadow map answers occlusion
 //     HairLightingLookups HairLightingInitLookups()
