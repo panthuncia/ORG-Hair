@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -120,6 +121,7 @@ public:
 
     const org::ModuleManifest* GetManifest() const override { return &m_manifest; }
     void Initialize(org::RenderGraph& rg) override;
+    void PrepareForBuild(org::RenderGraph& rg) override;
     void GatherStructuralPasses(org::RenderGraph& rg, std::vector<org::ExternalPassDesc>& out) override;
 
     // For the host's shadow caster adapter. The distance within which the shadow map should redraw hair every frame (0: no
@@ -137,6 +139,10 @@ private:
     std::shared_ptr<const PassHost> m_host;
     org::ModuleManifest m_manifest;
     org::RenderGraph* m_graph = nullptr; // the graph this instance belongs to (Initialize), for the shadow passes
+    // Hair's binding scope and its optional imports the host left unbound, taken in PrepareForBuild, where the graph applies
+    // hair's scope. The shadow map gathers hair's shadow passes inside its own scope, so they carry these.
+    std::shared_ptr<const org::ModuleBindingScope> m_bindingScope;
+    std::shared_ptr<const std::vector<std::string>> m_unboundImports;
 };
 
 } // namespace br::hair

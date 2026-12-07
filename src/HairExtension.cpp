@@ -2300,6 +2300,14 @@ void HairExtension::Initialize(org::RenderGraph& rg)
     rg.CreateQueue(org::QueueKind::Compute, kHairAsyncQueueName, org::QueueAutoAssignmentPolicy::ManualOnly);
 }
 
+void HairExtension::PrepareForBuild(org::RenderGraph& rg)
+{
+    m_graph = &rg;
+    // Inside a call the graph makes into hair (or into the host's wrapper of it): hair's scope is the one applied.
+    m_bindingScope = rg.ModuleBindingScopeOf(*this);
+    m_unboundImports = UnboundHairImports(&rg, *this);
+}
+
 void HairExtension::GatherStructuralPasses(org::RenderGraph& rg, std::vector<org::ExternalPassDesc>& out)
 {
     m_graph = &rg;
@@ -2413,11 +2421,17 @@ void HairExtension::GatherShadowRasterPasses(const HairShadowTargets& targets, c
 {
     m_shadowMap->staticPages = targets.staticPhysicalPages;
     if (!m_host->pipelines || !m_host->frames) return;
-    const HairPassContext context{ m_runtime, m_host, m_graph, false, UnboundHairImports(m_graph, *this) };
+    const HairPassContext context{ m_runtime, m_host, m_graph, false, m_unboundImports };
+    // The shadow map gathers these passes, so they would translate names through its bindings: they keep hair's, for the
+    // HairIn:: imports they declare.
+    const auto inHairScope = [&](org::ExternalPassDesc desc) {
+        desc.bindingScope = m_bindingScope;
+        add(std::move(desc));
+    };
     // Once the shadow map knows the pages it draws this frame: select against them, evaluate what was kept, draw it.
-    add(org::ExternalPassDesc::Compute("Hair::ShadowSelect", std::make_shared<HairShadowSelectPass>(context, targets)));
-    add(org::ExternalPassDesc::Compute("Hair::ShadowEvaluate", std::make_shared<HairEvaluatePass>(context, true)));
-    add(org::ExternalPassDesc::Compute("Hair::ShadowRaster", std::make_shared<HairShadowRasterPass>(context, targets)));
+    inHairScope(org::ExternalPassDesc::Compute("Hair::ShadowSelect", std::make_shared<HairShadowSelectPass>(context, targets)));
+    inHairScope(org::ExternalPassDesc::Compute("Hair::ShadowEvaluate", std::make_shared<HairEvaluatePass>(context, true)));
+    inHairScope(org::ExternalPassDesc::Compute("Hair::ShadowRaster", std::make_shared<HairShadowRasterPass>(context, targets)));
 }
 
 } // namespace br::hair
