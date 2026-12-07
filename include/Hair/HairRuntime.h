@@ -804,7 +804,7 @@ struct HairRenderSettings {
     // The rasterizer stops adding to a pixel's coverage once it holds this many pixels' worth: the alpha that sum gives
     // is then 1 to within exp(-(this - 3)). 0: every covered pixel adds, always.
     float coverageSaturation = 0.0f;
-    // Give the upscaler a reactive mask (Extensions/UpscalerReactiveMask.h): where a pixel's hair and what is behind it
+    // Give the upscaler a reactive mask (org::modules::IUpscalerHintsService): where a pixel's hair and what is behind it
     // move differently, by reactiveStrength times the share of the pixel that does not move with the pixel's motion
     // vector, reached in full when the two motions are reactivePixels apart.
     bool reactiveMask = true;

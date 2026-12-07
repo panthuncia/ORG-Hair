@@ -11,7 +11,9 @@ The module reaches its host only through:
   and the shader interfaces in `shaders/interfaces/`, which the host implements in HLSL. The view, scene and surface-read
   implementations read `HairIn::` imports that hair's passes declare. The lighting and surface-write ones list what they
   read and write;
-- `IHairSceneSource` (`include/Hair/HairSceneSource.h`), for attach targets, transforms, skinning and collision meshes.
+- `IHairSceneSource` (`include/Hair/HairSceneSource.h`), for attach targets, transforms, skinning and collision meshes;
+- `HairFrame` (`include/Hair/HairExtension.h`), which the host makes once per frame and carries in the frame's host data
+  (`ORGModuleServices/Modules/HostFrame.h`). A frame without one updates and records nothing.
 
 `HairModuleBoundaryAudit` fails if anything here includes a host header, names a host resource or links a host library.
 

@@ -10,6 +10,7 @@
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include "Resources/DynamicResource.h"
 
+#include <ORGModuleServices/Modules/HostFrame.h>
 #include <ORGModuleServices/Modules/ModuleHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGModuleServices/Modules/PassRevision.h>
@@ -42,10 +43,6 @@ struct HairExtension::ShadowMap {
 struct HairExtension::PassHost {
     org::modules::IModulePipelineService* pipelines = nullptr;
     org::modules::IShaderInterfaceService* interfaces = nullptr;
-    org::modules::ISettingsService* settings = nullptr;
-    std::shared_ptr<const IHairFrameSource> frames;
-
-    bool ReadBoolSetting(std::string_view id) const { return settings && settings->GetBool(id, false); }
 };
 
 namespace {
@@ -170,6 +167,21 @@ public:
             if (name == id) return found;
         }
         return nullptr;
+    }
+
+    // Whether the graph has every resource that an interface found by Begin lists as optional. Those belong to a host
+    // feature that only some builds run, so this says whether this build runs it. False when the interface lists none.
+    bool HasOptionalResources(std::string_view id) const
+    {
+        const org::modules::ShaderInterface* shaderInterface = Find(id);
+        if (!shaderInterface || !m_graph) return false;
+        bool any = false;
+        for (const auto& resource : shaderInterface->resources) {
+            if (!resource.optional) continue;
+            if (!m_graph->RequestResourcePtr(org::ResourceIdentifier{ resource.name }, true)) return false;
+            any = true;
+        }
+        return any;
     }
 
     org::modules::ModulePipeline Compute(std::wstring path, std::wstring entry, std::string name,
@@ -333,8 +345,8 @@ public:
         HairPassFrame frame;
         if (!bindings.hasBuffers) return frame;
         frame.plan = m_runtime->FramePlan();
-        HairHostFrame host;
-        if (m_declarer.Host().frames && m_declarer.Host().frames->ReadFrame(preparation.preparationData, host)) {
+        if (const auto hairFrame = org::modules::ReadHostFrame<HairFrame>(preparation.preparationData)) {
+            const HairHostFrame& host = hairFrame->host;
             frame.outputWidth = host.outputWidth;
             frame.outputHeight = host.outputHeight;
         }
@@ -423,10 +435,9 @@ public:
     {
         // The frame, the render size, the main view (as the select pass's frustum test reads it from the camera) and the
         // transform rows this frame binds, as the host published them.
-        HairFrameInputs inputs;
-        const auto& frames = m_declarer.Host().frames;
-        if (!frames || !frames->ReadFrameInputs(execution.hostData, inputs)) return;
-        m_runtime->UpdateFrame(inputs,
+        const auto hairFrame = org::modules::ReadHostFrame<HairFrame>(execution.hostData);
+        if (!hairFrame) return;
+        m_runtime->UpdateFrame(hairFrame->inputs,
             [this](const std::shared_ptr<org::Buffer>& buffer, std::size_t byteOffset, const void* data, std::size_t byteCount) {
                 UploadBufferData(data, byteCount, org::runtime::UploadTarget::FromShared(buffer), byteOffset);
             });
@@ -1310,9 +1321,8 @@ public:
     // A graph has this pass only while it has a shadow map: the runtime casts no shadow otherwise.
     void Update(const org::UpdateExecutionContext& execution) override
     {
-        HairHostFrame host;
-        if (m_declarer.Host().frames && m_declarer.Host().frames->ReadFrame(execution.hostData, host)) {
-            m_runtime->NoteShadowPasses(host.frameNumber);
+        if (const auto hairFrame = org::modules::ReadHostFrame<HairFrame>(execution.hostData)) {
+            m_runtime->NoteShadowPasses(hairFrame->host.frameNumber);
         }
     }
 
@@ -1895,13 +1905,13 @@ struct HairShadeBindings {
     std::uint32_t width = 0u;
     std::uint32_t height = 0u;
     bool shadowMaps = false;     // the virtual shadow map is built and declared
-    bool punctualLights = false;
     bool hasBuffers = false;
 };
 
 struct HairShadeFrame {
     HairPassFrame pass;
     bool environment = false; // the frame has image-based lighting
+    bool punctualLights = false;
     bool operator==(const HairShadeFrame&) const = default;
 };
 
@@ -1936,14 +1946,12 @@ public:
             m_declared = m_runtime->GpuBuffers();
             return bindings;
         }
-        // Whether the virtual shadow map is built, not just shadows on: stochastic lighting replaces it. The host
-        // publishes this at graph build, and a change rebuilds the graph.
-        bindings.shadowMaps = m_declarer.Host().ReadBoolSetting("virtualShadowMapsActive");
-        bindings.punctualLights = m_declarer.Host().ReadBoolSetting("enablePunctualLighting");
+        // The virtual shadow map is built in this graph when the graph has every resource hair.lighting.v1 lists as optional
+        // (its shadow map's). Not just shadows on: stochastic lighting replaces the map, and its build provides none of them.
+        bindings.shadowMaps = m_declarer.HasOptionalResources(kHairLightingInterface);
         // The lights, the light grid, the environment, the blue noise and, while it is built, the virtual shadow map: what
-        // hair.lighting.v1 lists (its shadow map resources optional).
+        // hair.lighting.v1 lists.
         m_declarer.Declare(builder, kHairViewInterface);
-        // Its shadow map resources only while the map is built, as the setting says.
         m_declarer.Declare(builder, kHairLightingInterface, false, bindings.shadowMaps);
         if (bindings.shadowMaps) {
             // The cached pages, for what shadows a vertex from inside its own groom's box (hairShade.hlsl).
@@ -1978,9 +1986,10 @@ public:
         HairShadeFrame frame;
         if (!bindings.hasBuffers) return frame;
         frame.pass.plan = m_runtime->FramePlan();
-        HairHostFrame host;
-        if (m_declarer.Host().frames && m_declarer.Host().frames->ReadFrame(preparation.preparationData, host)) {
+        if (const auto hairFrame = org::modules::ReadHostFrame<HairFrame>(preparation.preparationData)) {
+            const HairHostFrame& host = hairFrame->host;
             frame.environment = host.imageBasedLighting;
+            frame.punctualLights = host.punctualLights;
         }
         return frame;
     }
@@ -2002,7 +2011,7 @@ public:
         constants[8] = bindings.height;
         constants[9] = kRasterGroupsPerRow;
         // HAIR_SHADE_FLAG_ENVIRONMENT, _SHADOW_MAPS, _PUNCTUAL_LIGHTS: hairShade.hlsl gives the last two to HairLightingLoadOptions.
-        constants[10] = (frame.environment ? 1u : 0u) | (bindings.shadowMaps ? 2u : 0u) | (bindings.punctualLights ? 4u : 0u);
+        constants[10] = (frame.environment ? 1u : 0u) | (bindings.shadowMaps ? 2u : 0u) | (frame.punctualLights ? 4u : 0u);
         constants[11] = recording.Index(bindings.shadeList);
         constants[12] = recording.Index(bindings.volumes);
         constants[13] = recording.Index(bindings.voxels);
@@ -2248,17 +2257,13 @@ HairExtension::HairExtension(std::shared_ptr<HairRuntime> runtime, org::modules:
     if (host) {
         passHost->pipelines = host->GetService<org::modules::IModulePipelineService>();
         passHost->interfaces = host->GetService<org::modules::IShaderInterfaceService>();
-        passHost->settings = host->GetService<org::modules::ISettingsService>();
     }
-    passHost->frames = std::move(desc.frames);
     if (!passHost->pipelines) WarnOnce("pipelines", "the host has no module pipeline service: hair adds no passes");
-    if (!passHost->frames) WarnOnce("frames", "the host gave no frame source: hair adds no passes");
     if (!passHost->interfaces) WarnOnce("interfaces", "the host has no shader interface service: the hair passes that need one record nothing");
-    if (!passHost->settings) WarnOnce("settings", "the host has no settings service: hair reads its host settings as off");
     // The staged shaders, under "HairShaders/". The named slots its shaders read are its own logical names.
     if (passHost->pipelines && !desc.shaderDirectory.empty()) {
         org::modules::ShaderRootDesc root;
-        root.virtualPrefix = "HairShaders/";
+        root.virtualPrefix = std::string(kHairShaderPrefix);
         root.directory = desc.shaderDirectory;
         root.slotPrefixes = { "HairIn::", "Hair::" };
         if (!passHost->pipelines->RegisterShaderRoot(root)) {
@@ -2311,7 +2316,7 @@ void HairExtension::PrepareForBuild(org::RenderGraph& rg)
 void HairExtension::GatherStructuralPasses(org::RenderGraph& rg, std::vector<org::ExternalPassDesc>& out)
 {
     m_graph = &rg;
-    if (!m_host->pipelines || !m_host->frames) return;
+    if (!m_host->pipelines) return;
     const HairPassContext context{ m_runtime, m_host, &rg, rg.IsModuleImportBound(*this, kHairOpaqueVisibility), UnboundHairImports(&rg, *this) };
     // Before culling, where procedural wind writes its palettes. Selection and evaluation need the main view's camera and
     // the entities' transforms, and nothing of the frame's opaque geometry. Evaluation is last: it draws the strands
@@ -2377,13 +2382,10 @@ void HairExtension::GatherStructuralPasses(org::RenderGraph& rg, std::vector<org
     // host's own transparents go: after the opaque frame is lit (the deferred pass also draws the sky) and after the
     // reflections are added to it, when the host has them. The epoch order puts it before the upscaler and everything
     // after that. The order against the host's other transparents (CLod alpha) is not pinned.
+    // The reflection passes are in the graph only when the host's reflections are on.
     auto transparentComposite = org::ExternalInsertPoint::After(kAnchorAfterLighting);
-    if (m_host->ReadBoolSetting("enableScreenSpaceReflections")) {
-        transparentComposite.AlsoAfter(kAnchorAfterSsr).AlsoAfter(kAnchorAfterSsrComposite);
-    }
-    if (m_host->ReadBoolSetting("enableRayTracedReflections")) {
-        transparentComposite.AlsoAfter(kAnchorAfterRtr).AlsoAfter(kAnchorAfterRtrComposite);
-    }
+    transparentComposite.AlsoAfterIfPresent(kAnchorAfterSsr).AlsoAfterIfPresent(kAnchorAfterSsrComposite);
+    transparentComposite.AlsoAfterIfPresent(kAnchorAfterRtr).AlsoAfterIfPresent(kAnchorAfterRtrComposite);
     auto shade = transparentComposite;
     shade.AlsoBefore("Hair::Composite");
     out.push_back(org::ExternalPassDesc::Compute("Hair::Shade", std::make_shared<HairShadePass>(context, m_shadowMap))
@@ -2420,7 +2422,7 @@ void HairExtension::SetShadowInvalidationSink(HairShadowInvalidationSink sink)
 void HairExtension::GatherShadowRasterPasses(const HairShadowTargets& targets, const std::function<void(org::ExternalPassDesc)>& add)
 {
     m_shadowMap->staticPages = targets.staticPhysicalPages;
-    if (!m_host->pipelines || !m_host->frames) return;
+    if (!m_host->pipelines) return;
     const HairPassContext context{ m_runtime, m_host, m_graph, false, m_unboundImports };
     // The shadow map gathers these passes, so they would translate names through its bindings: they keep hair's, for the
     // HairIn:: imports they declare.

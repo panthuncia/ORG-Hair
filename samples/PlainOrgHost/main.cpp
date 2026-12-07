@@ -31,6 +31,7 @@
 #include <ORGModuleServices/Modules/DefaultModuleHost.h>
 #include <ORGModuleServices/Modules/DefaultModulePipelineService.h>
 #include <ORGModuleServices/Modules/DeviceInfoService.h>
+#include <ORGModuleServices/Modules/HostFrame.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include <ORGModuleServices/Modules/SceneContracts.h>
 #include <ORGModuleServices/ShaderCompiler.h>
@@ -329,32 +330,11 @@ private:
 
 // ---- Per-frame host data ----
 
+// The frame's module frames: hair's (HairFrame), which its passes read with org::modules::ReadHostFrame.
 struct SampleFrameData final : org::IHostExecutionData {
-    HairHostFrame frame;
-    HairFrameInputs inputs;
+    org::modules::HostFrames frames;
 
-    const void* TryGet(std::type_index type) const noexcept override
-    {
-        return type == std::type_index(typeid(SampleFrameData)) ? this : nullptr;
-    }
-};
-
-class SampleFrameSource final : public IHairFrameSource {
-public:
-    bool ReadFrame(const org::IHostExecutionData* hostData, HairHostFrame& out) const override
-    {
-        const auto* data = hostData ? hostData->Get<SampleFrameData>() : nullptr;
-        if (!data) return false;
-        out = data->frame;
-        return true;
-    }
-    bool ReadFrameInputs(const org::IHostExecutionData* hostData, HairFrameInputs& out) const override
-    {
-        const auto* data = hostData ? hostData->Get<SampleFrameData>() : nullptr;
-        if (!data) return false;
-        out = data->inputs;
-        return true;
-    }
+    const void* TryGet(std::type_index type) const noexcept override { return frames.TryGet(type); }
 };
 
 // ---- The host's graph ----
@@ -983,10 +963,9 @@ int Run(const Options& options)
         {
             org::GraphHost graphHost({ .runtime = runtime });
             graphHost.AddExtension("sample.host", [resources] { return std::make_unique<HostExtension>(resources); });
-            const auto frameSource = std::make_shared<SampleFrameSource>();
             const auto shaderDirectory = options.shaderDirectory;
-            graphHost.AddExtension("sample.hair", [hairRuntime, &moduleHost, frameSource, shaderDirectory] {
-                return std::make_unique<HairExtension>(hairRuntime, &moduleHost, HairExtensionDesc{ shaderDirectory, frameSource });
+            graphHost.AddExtension("sample.hair", [hairRuntime, &moduleHost, shaderDirectory] {
+                return std::make_unique<HairExtension>(hairRuntime, &moduleHost, HairExtensionDesc{ shaderDirectory });
             }, {}, HairBindings());
 
             std::array<scene::BoneMatrix, 2> bones{ ToScene(DirectX::XMMatrixIdentity()), ToScene(DirectX::XMMatrixIdentity()) };
@@ -1000,18 +979,20 @@ int Run(const Options& options)
                     sampleScene->Skeleton().SetPose(pose);
                     sampleScene->RunSceneUpdate();
 
+                    auto hairFrame = std::make_shared<HairFrame>();
+                    hairFrame->host.frameNumber = frame + 1u;
+                    hairFrame->host.outputWidth = kWidth;
+                    hairFrame->host.outputHeight = kHeight;
+                    hairFrame->host.imageBasedLighting = true;
+                    hairFrame->inputs.frameNumber = frame + 1u;
+                    hairFrame->inputs.objects = { kTransformRows, std::make_shared<SampleFrameTransforms>(cpuRows) };
+                    hairFrame->inputs.renderWidth = kWidth;
+                    hairFrame->inputs.renderHeight = kHeight;
+                    hairFrame->inputs.cameraPosition = { camera.position.x, camera.position.y, camera.position.z };
+                    hairFrame->inputs.deltaSeconds = kDeltaSeconds;
+                    hairFrame->inputs.mainView = camera.HairMainView();
                     SampleFrameData data;
-                    data.frame.frameNumber = frame + 1u;
-                    data.frame.outputWidth = kWidth;
-                    data.frame.outputHeight = kHeight;
-                    data.frame.imageBasedLighting = true;
-                    data.inputs.frameNumber = frame + 1u;
-                    data.inputs.objects = { kTransformRows, std::make_shared<SampleFrameTransforms>(cpuRows) };
-                    data.inputs.renderWidth = kWidth;
-                    data.inputs.renderHeight = kHeight;
-                    data.inputs.cameraPosition = { camera.position.x, camera.position.y, camera.position.z };
-                    data.inputs.deltaSeconds = kDeltaSeconds;
-                    data.inputs.mainView = camera.HairMainView();
+                    data.frames.Put<HairFrame>(std::move(hairFrame));
 
                     graphHost.ExecuteFrame(&data, [&](org::RenderGraph&) {
                         BUFFER_UPLOAD(&cameraContract, sizeof(cameraContract), org::runtime::UploadTarget::FromShared(resources->camera), 0);

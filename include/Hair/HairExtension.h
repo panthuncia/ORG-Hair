@@ -48,6 +48,12 @@ inline constexpr const char* kHairWindFrameState = "HairIn::WindFrameState";
 inline constexpr const char* kHairWindFieldSlice0 = "HairIn::WindFieldSlice0";
 inline constexpr const char* kHairWindFieldSlice1 = "HairIn::WindFieldSlice1";
 
+// The prefix hair's shaders are named and included under: its shader root (HairExtensionDesc::shaderDirectory).
+inline constexpr std::string_view kHairShaderPrefix = "HairShaders/";
+// The prefix of the host's implementations of hair's shader interfaces: the interface headers include them under it, and the
+// host registers it for the folder its implementations are in.
+inline constexpr std::string_view kHairHostShaderPrefix = "HairHost/";
+
 // The shader interfaces hair's passes include (org::modules::IShaderInterfaceService). The host implements each. The view,
 // scene and surface-read interfaces list no resources: they read the imports above, which hair's passes declare. The others
 // (lighting, surface write) list what the host's implementation reads.
@@ -65,18 +71,17 @@ struct HairHostFrame {
     std::uint32_t outputWidth = 0u;  // the debug overlay's target
     std::uint32_t outputHeight = 0u;
     bool imageBasedLighting = false; // the frame lights with its environment (the shade pass's HAIR_SHADE_FLAG_ENVIRONMENT)
+    bool punctualLights = true;      // the frame lights its punctual lights (the shade pass's HAIR_SHADE_FLAG_PUNCTUAL_LIGHTS)
 };
 
-// Reads the host's per-frame data (org::UpdateExecutionContext::hostData, org::PassPrepareContext::preparationData) for hair.
-// BasicRenderer's reads its UpdateContext (BasicRenderer Integrations/Hair/BrHairExtension.h).
-class IHairFrameSource {
-public:
-    virtual ~IHairFrameSource() = default;
-    // The frame's values. False when hostData carries none.
-    virtual bool ReadFrame(const org::IHostExecutionData* hostData, HairHostFrame& out) const = 0;
-    // What HairRuntime::UpdateFrame takes: the frame, the render size, the main view and the transform rows. False when
-    // hostData carries none.
-    virtual bool ReadFrameInputs(const org::IHostExecutionData* hostData, HairFrameInputs& out) const = 0;
+// Hair's frame: made once per frame by the host and carried in the frame's host data (org::modules::HostFrames, answering
+// Get<std::shared_ptr<const HairFrame>>), which hair's passes read with org::modules::ReadHostFrame<HairFrame>. A frame whose
+// host data carries none updates and records nothing. BasicRenderer makes it from its UpdateContext
+// (Integrations/Hair/BrHairExtension.h).
+struct HairFrame {
+    HairHostFrame host;
+    // What HairRuntime::UpdateFrame takes: the frame, the render size, the main view and the transform rows.
+    HairFrameInputs inputs;
 };
 
 // The host's virtual shadow map as hair's shadow passes draw into it (BasicRenderer: vsm::WriterContext).
@@ -95,8 +100,6 @@ struct HairExtensionDesc {
     // The staged hair shader directory (the one holding hairSimulate.hlsl), registered as the "HairShaders/" shader root.
     // Empty: no root is registered, and the host resolves "HairShaders/" itself.
     std::filesystem::path shaderDirectory;
-    // The host's per-frame data. Without it nothing updates and nothing records.
-    std::shared_ptr<const IHairFrameSource> frames;
 };
 
 // The hair passes of a frame graph, as a module (docs/hair.md). It names its host's resources by logical name

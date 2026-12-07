@@ -130,7 +130,7 @@ struct HairGpuBuffers {
     std::shared_ptr<org::PixelBuffer> layer2;
     // R8G8_UNorm, written by the composite: the hair alpha and HAIR_COMPOSITE_INFO_* (the debug views, the probe).
     std::shared_ptr<org::PixelBuffer> compositeInfo;
-    // R8_UNorm, written by the composite: the reactive mask the upscaler takes (Extensions/UpscalerReactiveMask.h).
+    // R8_UNorm, written by the composite: the reactive mask the upscaler takes (org::modules::IUpscalerHintsService).
     std::shared_ptr<org::PixelBuffer> reactiveMask;
     // The culled rasterizer's, made with the layered path's. At the render resolution: the coverage behind a pixel's
     // split depth (R32_UInt), the hidden and split depths (R32G32_UInt, read as uint64_t) and the next frame's split
