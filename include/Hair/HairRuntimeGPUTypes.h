@@ -45,7 +45,7 @@ struct HairInstanceGPU {
     // The instance's first cluster in the cluster state buffer (HAIR_CLUSTER_STATE_*): what its clusters showed of
     // themselves in the last frames. HAIR_INVALID_INDEX: it has none, and its clusters always count as in front.
     uint clusterSeenBase;
-    uint perObjectIndex;       // the entity's row of the host's transform buffer (hair.scene.v1): model and previous model matrix
+    uint perObjectIndex;       // the entity's row of the host's transform buffer (hair.scene): model and previous model matrix
     uint skinningInstanceSlot; // row of SkinningInstanceInfo; HAIR_INVALID_INDEX: the roots follow the entity rigidly
     uint attachBone;           // every root follows this joint; HAIR_INVALID_INDEX: each root's own joints and weights
     float3 baseColor;          // the surface path's placeholder material, which the resolve writes: linear base colour
@@ -526,7 +526,7 @@ struct HairSimFrameGPU {
     float sleepSpeed;
     uint sleepControl;
     // Stage 4 M0: the drag (HAIR_DRAG_MODEL_*), where the air's velocity comes from (HAIR_WIND_SOURCE_*: hair.sim wind, or the
-    // ProceduralWind plugin's field through hair.wind.v1 when it is in the graph and blowing), and the
+    // ProceduralWind plugin's field through hair.wind when it is in the graph and blowing), and the
     // air speed (m/s) its field gives at strength 1 and exposure 1 (its strength is a forcing scale, not a speed).
     uint dragModel;
     uint windSource;

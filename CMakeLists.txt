@@ -1,6 +1,6 @@
 # The hair module: HairCore (groom import, CPU solvers), HairModule (the ORG module: runtime, frame graph extension, commands)
 # and its shaders. This directory is the root of the ORGHair repository: it builds as a subdirectory of a host
-# (BasicRenderer adds it, and binds hair in its own Integrations/Hair/) or on its own against OpenRenderGraph and
+# (BasicRenderer adds it, and binds hair in its own BasicRenderer/src/Integrations/Hair/) or on its own against OpenRenderGraph and
 # ORGModuleServices. Nothing here may include a host's headers; HairModuleBoundaryAudit enforces that.
 cmake_minimum_required(VERSION 3.25)
 
@@ -173,7 +173,7 @@ target_link_libraries(HairModule PUBLIC HairCore ORGModuleServices::ORGModuleSer
 #   <dir>/interfaces/ the shader interfaces hair includes (org::modules::IShaderInterfaceService), as the module documents them
 #   <dir>/fallback/   the module's own implementations of them, for hosts that have nothing better (HairFallbackInterfaces.h)
 #   <dir>/ORGModuleServices/Modules/  the OMS module ABI headers the shaders include
-# A host stages its own implementations of the interfaces itself (BasicRenderer: HairShaders/HairHost/).
+# A host provides its own implementations of the interfaces itself (BasicRenderer: shaders/host/hair/, as "HairHost/").
 set(HAIR_SHADER_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/shaders")
 set(HAIR_SHARED_HEADER_DIR "${CMAKE_CURRENT_LIST_DIR}/include/Hair")
 if(DEFINED ORG_MODULE_SERVICES_SHADER_DIR)
@@ -226,19 +226,19 @@ set(HAIR_SHADER_FILES
     "${HAIR_SHADER_SOURCE_DIR}/hairVolume.hlsl"
     "${HAIR_SHADER_SOURCE_DIR}/hairVolume.hlsli")
 set(HAIR_SHADER_INTERFACE_FILES
-    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairLighting.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairScene.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairShadowCaster.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairSurfaceRead.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairSurfaceWrite.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairView.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairWind.v1.hlsli")
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairLighting.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairScene.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairShadowCaster.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairSurfaceRead.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairSurfaceWrite.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairView.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/interfaces/hairWind.hlsli")
 set(HAIR_SHADER_FALLBACK_FILES
-    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairLighting.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairScene.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairSurfaceRead.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairSurfaceWrite.v1.hlsli"
-    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairView.v1.hlsli")
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairLighting.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairScene.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairSurfaceRead.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairSurfaceWrite.hlsli"
+    "${HAIR_SHADER_SOURCE_DIR}/fallback/hairView.hlsli")
 set(HAIR_SHADER_SHARED_HEADERS
     "${HAIR_SHARED_HEADER_DIR}/HairAirShared.h"
     "${HAIR_SHARED_HEADER_DIR}/HairBendRowShared.h"

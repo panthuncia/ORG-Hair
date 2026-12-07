@@ -1,10 +1,10 @@
-#ifndef HAIR_INTERFACE_SCENE_V1_HLSLI
-#define HAIR_INTERFACE_SCENE_V1_HLSLI
+#ifndef HAIR_INTERFACE_SCENE_HLSLI
+#define HAIR_INTERFACE_SCENE_HLSLI
 
-// Shader interface hair.scene.v1: the host's object transforms and skinning, for the passes that place roots, colliders and
+// Shader interface hair.scene: the host's object transforms and skinning, for the passes that place roots, colliders and
 // mesh fields on the entities they follow. IHairSceneSource gives the CPU the row and slot these functions take.
 //
-// The host implements the functions below in HairHost/hairScene.v1.hlsli. They read hair's imports
+// The host implements the functions below in HairHost/hairScene.hlsli. They read hair's imports
 // HairIn::InstanceTransforms, HairIn::SkinningInstances and HairIn::BoneMatrices (HairExtension.h), by those names or by
 // the names the host binds them to; a pass whose shader includes this header declares them.
 //
@@ -19,6 +19,6 @@
 //     instance's offset plus a bone.
 
 #include "ORGModuleServices/Modules/orgSceneContracts.hlsli"
-#include "HairHost/hairScene.v1.hlsli"
+#include "HairHost/hairScene.hlsli"
 
-#endif // HAIR_INTERFACE_SCENE_V1_HLSLI
+#endif // HAIR_INTERFACE_SCENE_HLSLI

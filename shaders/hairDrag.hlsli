@@ -4,10 +4,10 @@
 // Stage 4 M0 (docs/hair.md, "Physical drag and media (M0)"): physical drag on the guides' points and the air they move
 // through, for the simulate pass (hairSimulate.hlsl, step 2r). The arithmetic the CPU's tests share is Hair/HairDragShared.h;
 // HairDragRelaxedStep is HairRodCpu.h's of the same name. The air's velocity is the host's wind field where the host has one
-// (the optional hair.wind.v1 interface, HAIR_HOST_HAS_WIND; in BasicRenderer the ProceduralWind plugin's field) and it is in
+// (the optional hair.wind interface, HAIR_HOST_HAS_WIND; in BasicRenderer the ProceduralWind plugin's field) and it is in
 // the frame and blowing, and hair.sim's wind otherwise.
 
-#include "HairShaders/interfaces/hairWind.v1.hlsli"
+#include "HairShaders/interfaces/hairWind.hlsli"
 #include "Hair/HairDragShared.h"
 
 // A point's move over a substep of h seconds from its last move `step`, the air's velocity `air`, the strand's direction

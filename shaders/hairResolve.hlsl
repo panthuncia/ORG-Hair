@@ -1,15 +1,15 @@
-// Resolves the hair visibility target into the host's surface data (hair.surface.write.v1), so the host's passes after
+// Resolves the hair visibility target into the host's surface data (hair.surface.write), so the host's passes after
 // material evaluation treat a hair pixel as an ordinary opaque surface: in BasicRenderer the canonical surface targets
 // and record that deferred shading reads, the depth targets, and a motion vector from the strand pool's current and
 // previous positions. The rasterizer already rejected hair behind the opaque surface, so every pixel that holds a key is
 // resolved.
 //
 // HairProbeCS (hair.probe) copies what the frame's targets hold at hair pixels into a buffer for the CPU to check
-// (hair.surface.read.v1).
+// (hair.surface.read).
 
 #include "HairShaders/hairCommon.hlsli"
-#include "HairShaders/interfaces/hairSurfaceWrite.v1.hlsli"
-#include "HairShaders/interfaces/hairSurfaceRead.v1.hlsli"
+#include "HairShaders/interfaces/hairSurfaceWrite.hlsli"
+#include "HairShaders/interfaces/hairSurfaceRead.hlsli"
 
 // HairResolvePass::Record and HairProbePass::Record. The camera and the host's surface data are the interfaces'.
 // Root constants 4 to 6 are not read: the depth targets are the surface interfaces' too.

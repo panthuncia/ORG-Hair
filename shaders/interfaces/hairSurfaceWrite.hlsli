@@ -1,10 +1,10 @@
-#ifndef HAIR_INTERFACE_SURFACE_WRITE_V1_HLSLI
-#define HAIR_INTERFACE_SURFACE_WRITE_V1_HLSLI
+#ifndef HAIR_INTERFACE_SURFACE_WRITE_HLSLI
+#define HAIR_INTERFACE_SURFACE_WRITE_HLSLI
 
-// Shader interface hair.surface.write.v1: hair's resolve writes a pixel into the host's surface data, so that the host's
+// Shader interface hair.surface.write: hair's resolve writes a pixel into the host's surface data, so that the host's
 // passes after it treat the pixel as an ordinary opaque surface (hairResolve.hlsl).
 //
-// The host implements the functions below in HairHost/hairSurfaceWrite.v1.hlsli and lists the resources they write with
+// The host implements the functions below in HairHost/hairSurfaceWrite.hlsli and lists the resources they write with
 // its IShaderInterfaceService; the resolve pass declares them.
 //
 // void HairSurfaceWrite(uint2 pixel, HairSurfaceSample surface)
@@ -28,6 +28,6 @@ struct HairSurfaceSample
     uint2 materialId;
 };
 
-#include "HairHost/hairSurfaceWrite.v1.hlsli"
+#include "HairHost/hairSurfaceWrite.hlsli"
 
-#endif // HAIR_INTERFACE_SURFACE_WRITE_V1_HLSLI
+#endif // HAIR_INTERFACE_SURFACE_WRITE_HLSLI

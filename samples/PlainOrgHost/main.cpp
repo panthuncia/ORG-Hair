@@ -215,7 +215,7 @@ struct SampleCamera {
         camera.zFar = kFar;
         camera.depthBufferArrayIndex = 0;
         camera.depthResX = kWidth;
-        camera.depthResY = kHeight; // the fallback hair.view.v1 reads the render height here
+        camera.depthResY = kHeight; // the fallback hair.view reads the render height here
         camera.numDepthMips = 1u;
         camera.isOrtho = 0u;
         camera.uvScaleToNextPowerOfTwo = { 1.0f, 1.0f };

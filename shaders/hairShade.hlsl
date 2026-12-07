@@ -7,8 +7,8 @@
 // many pixels wide is not shaded as round, and a shadow's edge is resolved along the strand only, at the spacing of its
 // vertices (HairFrameGPU::segmentPixels on screen).
 //
-// The light loop is hair's own, built from the host's pieces through the hair.lighting.v1 interface
-// (interfaces/hairLighting.v1.hlsli): the light model (HairLightingEvaluate, HairLightingRadiance), the occlusion lookup
+// The light loop is hair's own, built from the host's pieces through the hair.lighting interface
+// (interfaces/hairLighting.hlsli): the light model (HairLightingEvaluate, HairLightingRadiance), the occlusion lookup
 // (HairLightingOcclusion: in BasicRenderer the virtual shadow map for the sun and for spot and point lights with faces)
 // and, for HAIR_LIGHTS_GRID, the light grid's forward runs. A host's own loop is its surface model's and drops light from
 // behind the surface. The response is
@@ -41,13 +41,13 @@
 // own groom's included.
 
 #include "HairShaders/hairCommon.hlsli"
-#include "HairShaders/interfaces/hairLighting.v1.hlsli"
+#include "HairShaders/interfaces/hairLighting.hlsli"
 #include "HairShaders/hairShading.hlsli"
 #include "HairShaders/hairBsdf.hlsli"
 #include "HairShaders/hairVolume.hlsli"
 
-// HairShadePass::Record. The camera, the lights, the environment and the shadow map are the host's (hair.view.v1,
-// hair.lighting.v1); the lighting switches are HAIR_SHADE_FLAGS bits, which the shade gives HairLightingLoadOptions.
+// HairShadePass::Record. The camera, the lights, the environment and the shadow map are the host's (hair.view,
+// hair.lighting); the lighting switches are HAIR_SHADE_FLAGS bits, which the shade gives HairLightingLoadOptions.
 #define HAIR_FRAME_STATE UintRootConstant0       // StructuredBuffer<HairFrameGPU>
 #define HAIR_COUNTERS UintRootConstant1          // RWStructuredBuffer<uint>
 #define HAIR_VISIBLE_CLUSTERS UintRootConstant2  // StructuredBuffer<HairVisibleCluster>

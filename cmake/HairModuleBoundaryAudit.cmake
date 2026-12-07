@@ -2,7 +2,7 @@
 #
 # The module side (include/, src/, shaders/, tests/, tools/, samples/) may include OpenRenderGraph, ORGModuleServices,
 # BasicRHI and its own headers. It may not include a host's headers (BasicRenderer/..., the BasicRenderer integration's
-# HairIntegration/...), name a BasicRenderer resource (a Builtin:: token outside a comment), or link a host library.
+# Integrations/...), name a BasicRenderer resource (a Builtin:: token outside a comment), or link a host library.
 if(NOT HAIR_ROOT)
     message(FATAL_ERROR "HAIR_ROOT is not set")
 endif()
@@ -32,7 +32,7 @@ foreach(_file IN LISTS _files)
         if(_blockProse)
             continue()
         endif()
-        if(_code MATCHES "#[ \t]*include[ \t]*[<\"](BasicRenderer/|basicrenderer/|HairIntegration/)")
+        if(_code MATCHES "#[ \t]*include[ \t]*[<\"](BasicRenderer/|basicrenderer/|Integrations/)")
             file(RELATIVE_PATH _rel "${HAIR_ROOT}" "${_file}")
             string(APPEND _violations "  ${_rel}:${_lineNumber}: includes a host header: ${_line}\n")
         endif()

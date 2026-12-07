@@ -1,7 +1,7 @@
-#ifndef HAIR_FALLBACK_SCENE_V1_HLSLI
-#define HAIR_FALLBACK_SCENE_V1_HLSLI
+#ifndef HAIR_FALLBACK_SCENE_HLSLI
+#define HAIR_FALLBACK_SCENE_HLSLI
 
-// The module's own hair.scene.v1 (interfaces/hairScene.v1.hlsli), for a host with nothing better (HairFallbackInterfaces.h).
+// The module's own hair.scene (interfaces/hairScene.hlsli), for a host with nothing better (HairFallbackInterfaces.h).
 // The host binds hair's imports to buffers in the contract shapes: HairIn::InstanceTransforms
 // (StructuredBuffer<OrgInstanceTransform>, a row per transform row), HairIn::SkinningInstances
 // (StructuredBuffer<OrgSkinningInstanceInfo>) and HairIn::BoneMatrices (StructuredBuffer<OrgBoneMatrix>, the palettes the
@@ -28,4 +28,4 @@ float4x4 HairLoadBoneMatrix(uint index)
     return bones[index];
 }
 
-#endif // HAIR_FALLBACK_SCENE_V1_HLSLI
+#endif // HAIR_FALLBACK_SCENE_HLSLI

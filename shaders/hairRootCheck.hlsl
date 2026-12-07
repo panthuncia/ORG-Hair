@@ -9,7 +9,7 @@
 #include "HairShaders/hairRootFrame.hlsli"
 
 // HairRootCheckPass::Record. The host's buffers (per-object rows, bone palettes, skinning instance rows) are read through
-// hair.scene.v1 (hairRootFrame.hlsli).
+// hair.scene (hairRootFrame.hlsli).
 #define HAIR_INSTANCES UintRootConstant0        // StructuredBuffer<HairInstanceGPU>
 #define HAIR_ROOT_BINDINGS UintRootConstant1    // StructuredBuffer<HairRootBinding>
 #define HAIR_ROOT_CHECK UintRootConstant2       // RWStructuredBuffer<HairRootFramePair>

@@ -37,7 +37,7 @@
 #define HAIR_COLLIDER_LISTS UintRootConstant19      // StructuredBuffer<uint>: the instances' collider lists (step S11d)
 #define HAIR_MESH_COLLIDERS UintRootConstant13      // StructuredBuffer<HairMeshColliderGPU>
 #define HAIR_MESH_FIELDS UintRootConstant14         // StructuredBuffer<uint2>
-#define HAIR_WIND_FRAME UintRootConstant15          // the host wind field's frame state (hair.wind.v1); HAIR_INVALID_INDEX: not in the graph
+#define HAIR_WIND_FRAME UintRootConstant15          // the host wind field's frame state (hair.wind); HAIR_INVALID_INDEX: not in the graph
 #define HAIR_AIR_WORK UintRootConstant16            // RWStructuredBuffer<float4>: two a cell (Hair.AirWork)
 #define HAIR_AIR_SWEEP UintRootConstant17           // the pressure pass's sweep: bit 0 its colour, the rest the sweep's number
 

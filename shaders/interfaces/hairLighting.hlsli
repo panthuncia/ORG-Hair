@@ -1,11 +1,11 @@
-#ifndef HAIR_INTERFACE_LIGHTING_V1_HLSLI
-#define HAIR_INTERFACE_LIGHTING_V1_HLSLI
+#ifndef HAIR_INTERFACE_LIGHTING_HLSLI
+#define HAIR_INTERFACE_LIGHTING_HLSLI
 
-// Shader interface hair.lighting.v1: the host's lights, their occlusion and its environment, for the shade pass. Hair runs
+// Shader interface hair.lighting: the host's lights, their occlusion and its environment, for the shade pass. Hair runs
 // its own light loop (hairShade.hlsl) and its own fibre response; the host says which lights reach a point, how much
 // radiance each brings, what of it the host's shadows take away, and what the sky looks like.
 //
-// The host implements the types and functions below in HairHost/hairLighting.v1.hlsli and lists the resources they read
+// The host implements the types and functions below in HairHost/hairLighting.hlsli and lists the resources they read
 // with its IShaderInterfaceService; the shade pass declares them.
 //
 // Types the host defines (the module only passes them back to the functions below):
@@ -74,6 +74,6 @@ struct HairEnvironmentSH
     float3 coefficients[9];
 };
 
-#include "HairHost/hairLighting.v1.hlsli"
+#include "HairHost/hairLighting.hlsli"
 
-#endif // HAIR_INTERFACE_LIGHTING_V1_HLSLI
+#endif // HAIR_INTERFACE_LIGHTING_HLSLI

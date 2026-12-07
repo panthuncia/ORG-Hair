@@ -31,19 +31,19 @@ inline constexpr const char* kHairSceneColor = "HairIn::SceneColor";            
 inline constexpr const char* kHairSceneMotion = "HairIn::SceneMotion";           // the motion vectors the layered path writes
 inline constexpr const char* kHairProjectedDepth = "HairIn::ProjectedDepth";     // the projected depth the layered path writes
 inline constexpr const char* kHairPresentation = "HairIn::Presentation";         // the presented colour the debug view draws over
-// What the host's hair.view.v1 and hair.scene.v1 HLSL read. Every pass that includes the interface declares them; the host's
+// What the host's hair.view and hair.scene HLSL read. Every pass that includes the interface declares them; the host's
 // files read them by these names or by the names the host binds them to.
 inline constexpr const char* kHairCameras = "HairIn::Cameras";                     // the view's camera
 inline constexpr const char* kHairFrame = "HairIn::Frame";                         // optional: per-frame constants (a constant buffer)
 inline constexpr const char* kHairInstanceTransforms = "HairIn::InstanceTransforms"; // the entities' model and previous model
 inline constexpr const char* kHairSkinningInstances = "HairIn::SkinningInstances"; // the skinning instances
 inline constexpr const char* kHairBoneMatrices = "HairIn::BoneMatrices";           // the bone palettes
-// What the host's hair.surface.read.v1 HLSL reads, with kHairProjectedDepth and kHairSceneMotion. Optional: a host without
+// What the host's hair.surface.read HLSL reads, with kHairProjectedDepth and kHairSceneMotion. Optional: a host without
 // them leaves them unbound; the linear depth is read at mip 0.
 inline constexpr const char* kHairLinearDepth = "HairIn::LinearDepth";
 inline constexpr const char* kHairDeviceDepth = "HairIn::DeviceDepth";
 inline constexpr const char* kHairNormalRoughness = "HairIn::NormalRoughness";
-// Optional: a dynamic wind field's frame state and the two slices it names (read through hair.wind.v1, when the host has it).
+// Optional: a dynamic wind field's frame state and the two slices it names (read through hair.wind, when the host has it).
 inline constexpr const char* kHairWindFrameState = "HairIn::WindFrameState";
 inline constexpr const char* kHairWindFieldSlice0 = "HairIn::WindFieldSlice0";
 inline constexpr const char* kHairWindFieldSlice1 = "HairIn::WindFieldSlice1";
@@ -57,13 +57,13 @@ inline constexpr std::string_view kHairHostShaderPrefix = "HairHost/";
 // The shader interfaces hair's passes include (org::modules::IShaderInterfaceService). The host implements each. The view,
 // scene and surface-read interfaces list no resources: they read the imports above, which hair's passes declare. The others
 // (lighting, surface write) list what the host's implementation reads.
-inline constexpr std::string_view kHairViewInterface = "hair.view.v1";
-inline constexpr std::string_view kHairSceneInterface = "hair.scene.v1";
-inline constexpr std::string_view kHairLightingInterface = "hair.lighting.v1";
-inline constexpr std::string_view kHairSurfaceWriteInterface = "hair.surface.write.v1";
-inline constexpr std::string_view kHairSurfaceReadInterface = "hair.surface.read.v1";
-inline constexpr std::string_view kHairShadowCasterInterface = "hair.shadowcaster.v1";
-inline constexpr std::string_view kHairWindInterface = "hair.wind.v1";
+inline constexpr std::string_view kHairViewInterface = "hair.view";
+inline constexpr std::string_view kHairSceneInterface = "hair.scene";
+inline constexpr std::string_view kHairLightingInterface = "hair.lighting";
+inline constexpr std::string_view kHairSurfaceWriteInterface = "hair.surface.write";
+inline constexpr std::string_view kHairSurfaceReadInterface = "hair.surface.read";
+inline constexpr std::string_view kHairShadowCasterInterface = "hair.shadowcaster";
+inline constexpr std::string_view kHairWindInterface = "hair.wind";
 
 // What a frame's host data tells hair's passes beyond its own state, read on the render thread.
 struct HairHostFrame {

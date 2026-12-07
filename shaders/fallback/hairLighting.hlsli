@@ -1,7 +1,7 @@
-#ifndef HAIR_FALLBACK_LIGHTING_V1_HLSLI
-#define HAIR_FALLBACK_LIGHTING_V1_HLSLI
+#ifndef HAIR_FALLBACK_LIGHTING_HLSLI
+#define HAIR_FALLBACK_LIGHTING_HLSLI
 
-// The module's own hair.lighting.v1 (interfaces/hairLighting.v1.hlsli), for a host with nothing better
+// The module's own hair.lighting (interfaces/hairLighting.hlsli), for a host with nothing better
 // (HairFallbackInterfaces.h): one directional sun and a constant ambient term, with no shadows. Both come from element 0 of
 // HairHost::Lighting (StructuredBuffer<HairFallbackLighting>, 48 bytes, HairFallbackLightingGPU on the CPU). The light
 // list and the light grid both hold the sun alone, light index 0. The punctual-lighting and shadowing switches the shade
@@ -170,4 +170,4 @@ HairEnvironmentSH HairLightingLoadEnvironment()
     return environment;
 }
 
-#endif // HAIR_FALLBACK_LIGHTING_V1_HLSLI
+#endif // HAIR_FALLBACK_LIGHTING_HLSLI

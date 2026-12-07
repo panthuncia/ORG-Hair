@@ -130,7 +130,7 @@ public:
     const PassHost& Host() const { return *m_host; }
     org::RenderGraph* Graph() const { return m_graph; }
 
-    // Finds the interfaces a pass uses. hair.view.v1's defines go to every hair pipeline (hairCommon.hlsli includes it);
+    // Finds the interfaces a pass uses. hair.view's defines go to every hair pipeline (hairCommon.hlsli includes it);
     // the interfaces listed add theirs. False when a required one is missing: the pass then declares nothing of the host's
     // and records nothing (logged once).
     bool Begin(std::initializer_list<std::string_view> required, std::initializer_list<std::string_view> optional = {})
@@ -355,7 +355,7 @@ public:
 
 protected:
     // Stage 4 M0: the dynamic wind field where its producer (the ProceduralWind plugin) is in this graph and the host
-    // implements hair.wind.v1. Hair links no wind plugin: it finds the field's resources by its optional imports
+    // implements hair.wind. Hair links no wind plugin: it finds the field's resources by its optional imports
     // (kHairWindFrameState, whose descriptor the shaders take as a root constant, and the slices the frame state names,
     // declared so that their descriptors are readable) and reads them through the interface (hairDrag.hlsli). The frame
     // state's token, and whether it was declared.
@@ -418,7 +418,7 @@ public:
         bindings.pipeline = m_pipeline = m_declarer.Compute(
             L"HairShaders/hairRootCheck.hlsl", L"HairRootCheckCS", "Hair.RootCheck");
         if (!interfaces) return Unavailable(std::move(bindings));
-        // Read by name in the shader (hair.scene.v1): the entities' transforms and the bone palettes.
+        // Read by name in the shader (hair.scene): the entities' transforms and the bone palettes.
         m_declarer.Declare(builder, kHairSceneInterface);
         if (const auto* buffers = DeclareBuffers()) {
             bindings.instances = builder.ShaderResource(buffers->instances).View();
@@ -819,7 +819,7 @@ public:
         bindings.closeResolve = entry(L"HairMeshCloseResolveCS", "Hair.MeshCloseResolve");
         bindings.closeApply = entry(L"HairMeshCloseApplyCS", "Hair.MeshCloseApply");
         if (!interfaces) return Unavailable(std::move(bindings));
-        // The bone palettes, by name (hair.scene.v1).
+        // The bone palettes, by name (hair.scene).
         m_declarer.Declare(builder, kHairSceneInterface);
         if (const auto* buffers = DeclareBuffers()) {
             bindings.meshColliders = builder.ShaderResource(buffers->meshColliders).View();
@@ -1755,7 +1755,7 @@ struct HairResolveBindings {
 
 // The root constants hairResolve.hlsl's two entry points share. The resolve adds its buffers in slots 1 to 3 and the
 // counters in slot 9; the probe adds its buffer in slot 9. Slots 4 to 6 (the depth targets before the surface interfaces)
-// are unused: the interfaces name the host's depth targets themselves (hair.surface.write.v1, hair.surface.read.v1).
+// are unused: the interfaces name the host's depth targets themselves (hair.surface.write, hair.surface.read).
 org::modules::record::MiscConstants ResolveConstants(const HairResolveBindings& bindings, org::PassRecordContext& recording)
 {
     org::modules::record::MiscConstants constants{};
@@ -1780,7 +1780,7 @@ public:
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairViewInterface);
         // What material evaluation writes for a pixel of the opaque visibility buffer, less the two payloads (the
-        // resolve writes payload profile 0), and what the depth copy derives from that buffer (hair.surface.write.v1).
+        // resolve writes payload profile 0), and what the depth copy derives from that buffer (hair.surface.write).
         m_declarer.Declare(builder, kHairSurfaceWriteInterface);
         if (const auto* buffers = DeclareBuffers()) {
             bindings.visibility = builder.ShaderResource(buffers->visibility).View();
@@ -1946,11 +1946,11 @@ public:
             m_declared = m_runtime->GpuBuffers();
             return bindings;
         }
-        // The virtual shadow map is built in this graph when the graph has every resource hair.lighting.v1 lists as optional
+        // The virtual shadow map is built in this graph when the graph has every resource hair.lighting lists as optional
         // (its shadow map's). Not just shadows on: stochastic lighting replaces the map, and its build provides none of them.
         bindings.shadowMaps = m_declarer.HasOptionalResources(kHairLightingInterface);
         // The lights, the light grid, the environment, the blue noise and, while it is built, the virtual shadow map: what
-        // hair.lighting.v1 lists.
+        // hair.lighting lists.
         m_declarer.Declare(builder, kHairViewInterface);
         m_declarer.Declare(builder, kHairLightingInterface, false, bindings.shadowMaps);
         if (bindings.shadowMaps) {

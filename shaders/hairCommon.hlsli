@@ -5,11 +5,11 @@
 // point decoding and the hair visibility key (HairRuntimeGPUTypes.h documents its bits).
 
 // The module shader ABI (root constants, descriptor-index table, samplers) and the scene contracts' shapes come from
-// ORGModuleServices; the host's camera and frame come through the hair.view.v1 interface.
+// ORGModuleServices; the host's camera and frame come through the hair.view interface.
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "ORGModuleServices/Modules/orgSceneContracts.hlsli"
 #include "HairShaders/hairStructs.hlsli"
-#include "HairShaders/interfaces/hairView.v1.hlsli"
+#include "HairShaders/interfaces/hairView.hlsli"
 
 // The main view: the camera the opaque visibility buffer was rasterized with.
 OrgCamera HairLoadMainCamera()

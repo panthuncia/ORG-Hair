@@ -1,6 +1,6 @@
 // Hair in the sun's virtual shadow map: the passes HairExtension gives the shadow map as a writer of it
 // (BasicRenderer: vsm::IWriter, VSM/VsmWriter.h). The shadow map's views, pages and depth write are the host's, reached through
-// the hair.shadowcaster.v1 interface (interfaces/hairShadowCaster.v1.hlsli). They run after the shadow map has decided which pages take depth this
+// the hair.shadowcaster interface (interfaces/hairShadowCaster.hlsli). They run after the shadow map has decided which pages take depth this
 // frame, and before anything looks a shadow up.
 //
 // HairShadowSelectCS: one dispatch per groom instance, one thread per cluster, like the main view's select pass. A
@@ -25,7 +25,7 @@
 // pages themselves, when they are drawn, and HairRuntime invalidates the pages under a groom that moved.
 
 #include "HairShaders/hairCommon.hlsli"
-#include "HairShaders/interfaces/hairShadowCaster.v1.hlsli"
+#include "HairShaders/interfaces/hairShadowCaster.hlsli"
 #include "HairShaders/hairRootFrame.hlsli"
 
 // HairShadowSelectPass::Record and HairShadowRasterPass::Record. The entities' rows are bound by name.

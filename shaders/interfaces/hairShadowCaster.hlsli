@@ -1,14 +1,14 @@
-#ifndef HAIR_INTERFACE_SHADOW_CASTER_V1_HLSLI
-#define HAIR_INTERFACE_SHADOW_CASTER_V1_HLSLI
+#ifndef HAIR_INTERFACE_SHADOW_CASTER_HLSLI
+#define HAIR_INTERFACE_SHADOW_CASTER_HLSLI
 
-// Shader interface hair.shadowcaster.v1: hair as a caster in the host's paged shadow map (hairShadow.hlsl). The host's
+// Shader interface hair.shadowcaster: hair as a caster in the host's paged shadow map (hairShadow.hlsl). The host's
 // shadow map is a set of views (a directional clipmap's levels, for example), each an orthographic or perspective camera
 // over a grid of pages, of which only some take depth in a frame. Hair selects the clusters whose bounds lie over such a
 // page, then rasterizes their segments into the texels of those pages.
 //
 // The descriptors these functions take (the views, their cameras, the pages drawn this frame, the page table and the page
 // atlases, the shadow map's statistics) reach the shadow passes from the host's caster interface as root constants. The
-// host implements the macro, types and functions below in HairHost/hairShadowCaster.v1.hlsli.
+// host implements the macro, types and functions below in HairHost/hairShadowCaster.hlsli.
 //
 // HAIR_SHADOW_VIEW_COUNT                 the number of views, at most 32 (a view mask is a uint)
 // HairShadowView                         one view's description
@@ -39,6 +39,6 @@
 //     Writes `depth` (along the light) at a texel, keeping the nearer of it and what the texel holds; true when it was
 //     written: the texel's page takes depth this frame, in that layer, and the depth is a valid one.
 
-#include "HairHost/hairShadowCaster.v1.hlsli"
+#include "HairHost/hairShadowCaster.hlsli"
 
-#endif // HAIR_INTERFACE_SHADOW_CASTER_V1_HLSLI
+#endif // HAIR_INTERFACE_SHADOW_CASTER_HLSLI

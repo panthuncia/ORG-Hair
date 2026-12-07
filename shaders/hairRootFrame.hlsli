@@ -12,9 +12,9 @@
 // transient palettes) are not followed.
 //
 // Include after hairStructs.hlsli. The entities' rows, the skinning instance rows and the bone palettes are the host's,
-// read through the hair.scene.v1 interface: the pass declares what the host's implementation lists.
+// read through the hair.scene interface: the pass declares what the host's implementation lists.
 
-#include "HairShaders/interfaces/hairScene.v1.hlsli"
+#include "HairShaders/interfaces/hairScene.hlsli"
 
 // A bone palette entry (OrgBoneMatrix).
 typedef row_major float4x4 HairRootSkinMatrix;

@@ -19,7 +19,7 @@
 #include "HairShaders/hairCommon.hlsli"
 
 // HairCompositePass::Record. The scene colour and the motion vectors are the host's, bound to HairIn::SceneColor and
-// HairIn::SceneMotion; the camera is hair.view.v1's.
+// HairIn::SceneMotion; the camera is hair.view's.
 #define HAIR_VISIBILITY UintRootConstant0        // Texture2D<uint64_t>: the nearest layer
 #define HAIR_VISIBLE_CLUSTERS UintRootConstant1  // StructuredBuffer<HairVisibleCluster>
 #define HAIR_FRAME_STATE UintRootConstant2       // StructuredBuffer<HairFrameGPU>

@@ -1,7 +1,7 @@
-#ifndef HAIR_FALLBACK_VIEW_V1_HLSLI
-#define HAIR_FALLBACK_VIEW_V1_HLSLI
+#ifndef HAIR_FALLBACK_VIEW_HLSLI
+#define HAIR_FALLBACK_VIEW_HLSLI
 
-// The module's own hair.view.v1 (interfaces/hairView.v1.hlsli), for a host with nothing better (HairFallbackInterfaces.h).
+// The module's own hair.view (interfaces/hairView.hlsli), for a host with nothing better (HairFallbackInterfaces.h).
 // The main camera is element 0 of hair's camera import, HairIn::Cameras (StructuredBuffer<OrgCamera>), and the render
 // height is that camera's depthResY.
 
@@ -19,4 +19,4 @@ uint HairViewScreenHeight()
     return HairLoadCamera().depthResY;
 }
 
-#endif // HAIR_FALLBACK_VIEW_V1_HLSLI
+#endif // HAIR_FALLBACK_VIEW_HLSLI

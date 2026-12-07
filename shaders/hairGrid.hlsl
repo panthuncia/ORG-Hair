@@ -36,7 +36,7 @@
 #define HAIR_COLLIDER_LISTS UintRootConstant19   // StructuredBuffer<uint>: the instances' collider lists (step S11d)
 #define HAIR_MESH_COLLIDERS UintRootConstant13      // StructuredBuffer<HairMeshColliderGPU>
 #define HAIR_MESH_FIELDS UintRootConstant14         // StructuredBuffer<uint2>: the mesh colliders' fields
-#define HAIR_WIND_FRAME UintRootConstant15          // the host wind field's frame state (hair.wind.v1); HAIR_INVALID_INDEX: not in the graph
+#define HAIR_WIND_FRAME UintRootConstant15          // the host wind field's frame state (hair.wind); HAIR_INVALID_INDEX: not in the graph
 // Stage 4 M3's orientation splat (HairGridSplatCS):
 #define HAIR_GUIDE_ROD_REST UintRootConstant18      // StructuredBuffer<HairGuideRodRest>: `mass` holds the row's fibre alignment on the GPU
 
