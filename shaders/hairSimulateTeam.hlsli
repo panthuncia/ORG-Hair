@@ -41,6 +41,7 @@
 #define HAIR_TEAM_LAST_SOLVE 8192u // ... its last of the substep (it keeps the contacts it has)
 #define HAIR_TEAM_UNDO 16384u  // its solve's moves are taken back (it let go of contacts)
 #define HAIR_TEAM_COLLIDED 32768u // step S16b (rod_stretch_skip): a collision pass moved one of its points
+#define HAIR_TEAM_THETA 65536u // step S19b2: its part was accepted with the theta step (the step's end, HairRodThetaEnd)
 // The solve's points go in runs of a wave's lanes (HairTeamSolveTask), so that a point's rows and contact reach its neighbours by
 // WaveReadLaneAt. HAIR_TEAM_WAVE lanes a wave (32: the solve's runs need it).
 #define HAIR_TEAM_WAVE 32u
@@ -87,7 +88,7 @@ groupshared uint gsT_Split[HAIR_TEAM_GUIDES];
 groupshared uint gsT_Strain[HAIR_TEAM_GUIDES];      // a measured largest |strain| (asuint)
 groupshared float gsT_Trial[HAIR_TEAM_GUIDES];      // a bounded stretch pass's trial share, then the share it takes; the frames' search share
 groupshared float gsT_Largest[HAIR_TEAM_GUIDES]; // step S13b: a guide's largest turn (HairTeamFramesStep in one wave)
-groupshared float4 gsT_Rod;
+groupshared float4 gsT_Rod; // the instance's rod: bend compliance at 1 cm, GJ / EI, force scale, entity scale
 // The solve: each guide's released contact normals (HairRodReleased::a and b, two uints each), and what its points' decisions count.
 groupshared uint gsT_ReleasedA0[HAIR_TEAM_GUIDES];
 groupshared uint gsT_ReleasedA1[HAIR_TEAM_GUIDES];
@@ -97,12 +98,6 @@ groupshared uint gsT_Releases[HAIR_TEAM_GUIDES];
 groupshared uint gsT_Admissions[HAIR_TEAM_GUIDES];
 groupshared uint gsT_Chunk[HAIR_TEAM_CHUNKS]; // the solving guides' slots (HairTeamSolveChunks)
 groupshared uint gsT_ChunkCount;
-// The part's collision work sorted by expected cost (HairTeamSort): a guide's slot (low 8 bits) and point, the costly points from the
-// front (gsT_OrderFront of them), the cheap ones from the back.
-#define HAIR_TEAM_ORDER 2048u
-groupshared uint gsT_Order[HAIR_TEAM_ORDER];
-groupshared uint gsT_OrderFront;
-groupshared uint gsT_OrderBack;                         // the instance's rod: bend compliance at 1 cm, GJ / EI, force scale, entity scale
 // The instance's head poses (every guide's thread writes the same values).
 groupshared float4 gsT_HeadStartR;
 groupshared float4 gsT_HeadEndR;
@@ -146,6 +141,30 @@ uint HairTeamAny(uint bits, uint groupIndex)
 }
 
 // The guides taking this part, listed (any order), and the most points one has (two barriers).
+// Step S19b (rod_pull_in_solve): point i's inverse mass in the solve, c / (1 + c) with c the pull's compliance over the part's substep
+// squared (the pull's own arithmetic below), worked out where it is used: the cooperative solve takes every scratch row of its points
+// (its far block in rows 6 to 8), so no row keeps it (the guide thread's HairRodSolve reads the copy in row 8's w, HairRodPullWeighted).
+static float g_HairTeamPull = 0.0f; // the shape compliance with the pull in the solve, else 0
+// Step S19b2 (rod_theta, HAIR_SIM_TEST_ROD_THETA): the theta step in this dispatch; a part's theta (HairThetaOf of its substep, 1: backward
+// Euler). The pull, its weight and the solves take theta h (HairSimulate's), the rest h.
+static bool g_HairTeamTheta = false;
+float HairTeamTheta(uint slot)
+{
+    return g_HairTeamTheta ? HairThetaOf(gsT_Part[slot].w) : 1.0f;
+}
+
+float HairTeamWeight(uint slot, uint i)
+{
+    if (g_HairTeamPull <= 0.0f)
+    {
+        return 1.0f;
+    }
+    const float along = (float)i / (float)(gsT_Count[slot] - 1u);
+    const float seconds = gsT_Part[slot].w * HairTeamTheta(slot);
+    const float c = g_HairTeamPull * along * along / (seconds * seconds);
+    return c / (1.0f + c);
+}
+
 void HairTeamList(bool mine, uint slot, uint count, uint groupIndex)
 {
     if (groupIndex == 0u)
@@ -179,21 +198,6 @@ bool HairTeamTaskAt(uint t, bool descending, out uint slot, out uint i)
 bool HairTeamTask(uint round, uint groupIndex, bool descending, out uint slot, out uint i)
 {
     return HairTeamTaskAt(round * HAIR_TEAM_THREADS + groupIndex, descending, slot, i);
-}
-
-// Task t of the sorted collision work (HairTeamSort), or of the part's list when not sorted.
-bool HairTeamSortedTask(uint round, uint groupIndex, bool sorted, out uint slot, out uint i)
-{
-    if (!sorted)
-    {
-        return HairTeamTask(round, groupIndex, false, slot, i);
-    }
-    const uint t = round * HAIR_TEAM_THREADS + groupIndex;
-    const uint front = gsT_OrderFront;
-    const uint entry = t < front ? gsT_Order[min(t, HAIR_TEAM_ORDER - 1u)] : gsT_Order[HAIR_TEAM_ORDER - 1u - min(t - front, HAIR_TEAM_ORDER - 1u)];
-    slot = entry & 255u;
-    i = entry >> 8u;
-    return t < front + gsT_OrderBack;
 }
 
 HairRodPose HairTeamHeadStart(uint slot)
@@ -464,6 +468,10 @@ void HairTeamPreGather(uint3 groupId, uint groupIndex)
             gsT_Rest[groupIndex] = instance.guideRestBase + range.offset;
             t_preGathered = true;
         }
+    }
+    if (HAIR_SIM_PREGATHERED != 0u)
+    {
+        return; // step S18d: the pass's gather dispatch did the work (HairSimulateGatherCS; the same guides, HairGridPreGathers)
     }
     HairTeamList(count != 0u, groupIndex, count, groupIndex);
     if (gsT_ListCount == 0u)
@@ -883,8 +891,8 @@ void HairTeamStretchPass(RWStructuredBuffer<HairGuidePoint> guidePoints, RWStruc
         // row between anchors (or an anchor and point 1) moves nothing and keeps its residual (its multiplier is the
         // share each end would take if free: the demand on its anchors).
         // Stage 4 M1: with the drag in the solve's mass, each point's inverse mass (1 without).
-        const float lowerWeight = lowerPinned || (frictionSolve && HairRodHeld(released, constraint)) ? 0.0f : HairRodSolveWeight(simScratch, base + constraint);
-        const float upperWeight = upperPinned || (frictionSolve && HairRodHeld(released, constraint + 1u)) ? 0.0f : HairRodSolveWeight(simScratch, base + constraint + 1u);
+        const float lowerWeight = lowerPinned || (frictionSolve && HairRodHeld(released, constraint)) ? 0.0f : HairTeamWeight(slot, constraint);
+        const float upperWeight = upperPinned || (frictionSolve && HairRodHeld(released, constraint + 1u)) ? 0.0f : HairTeamWeight(slot, constraint + 1u);
         const float offDiagonal = -lowerWeight * dot(normalBefore, normal);
         float pivot = lowerWeight + upperWeight + stretchCompliance - offDiagonal * offDiagonal / pivotBefore;
         if (lowerWeight == 0.0f && upperWeight == 0.0f)
@@ -938,10 +946,10 @@ void HairTeamStretchPass(RWStructuredBuffer<HairGuidePoint> guidePoints, RWStruc
         const float2 nextScratch = float2(guidePoints[base + ahead].scratch0, guidePoints[base + ahead].scratch1);
         const float3 normal = HairSafeNormalizeOrRest(upperPosition - lowerPosition, upperRigid - lowerRigid, follow.basis[2]);
         float multiplier;
-        if (g_HairDragInSolve || pinnedGuide)
+        if (g_HairDragInSolve || g_HairPullInSolve || pinnedGuide)
         {
-            // Stage 4 M1: the point's inverse mass in the back substitution (the bounded path's arithmetic).
-            const float upperWeight = HairRodBit(rig.pins, constraint + 1u) ? 0.0f : g_HairDragInSolve ? HairRodSolveWeight(simScratch, base + constraint + 1u) : 1.0f;
+            // Stage 4 M1: the point's inverse mass in the back substitution (the bounded path's arithmetic; step S19b: or with the pull's).
+            const float upperWeight = HairRodBit(rig.pins, constraint + 1u) ? 0.0f : g_HairDragInSolve || g_HairPullInSolve ? HairTeamWeight(slot, constraint + 1u) : 1.0f;
             multiplier = upperScratch.y + upperWeight * dot(normal, normalAfter) * multiplierAfter / upperScratch.x;
             upperPosition += (normal * multiplier - normalAfter * multiplierAfter) * upperWeight;
         }
@@ -987,7 +995,7 @@ void HairTeamStretchPass(RWStructuredBuffer<HairGuidePoint> guidePoints, RWStruc
             const HairGuidePoint upper = guidePoints[base + constraint + 1u];
             const float3 normal = HairSafeNormalizeOrRest(upper.position - lower.position, upper.rigid - lower.rigid, follow.basis[2]);
             const bool upperAnchor = (frictionSolve && HairRodHeld(released, constraint + 1u)) || HairRodBit(rig.pins, constraint + 1u);
-            const float upperWeight = upperAnchor ? 0.0f : HairRodSolveWeight(simScratch, base + constraint + 1u); // stage 4 M1
+            const float upperWeight = upperAnchor ? 0.0f : HairTeamWeight(slot, constraint + 1u); // stage 4 M1
             const float multiplier = upper.scratch1 + upperWeight * dot(normal, normalAfter) * multiplierAfter / upper.scratch0;
             simScratch[HairRodScratchSlot(base + constraint + 1u)] = float4((normal * multiplier - normalAfter * multiplierAfter) * upperWeight, 0.0f);
             const bool between = upperAnchor && (constraint == 1u || HairRodHeld(released, constraint));
@@ -1350,7 +1358,8 @@ HairRodParameters HairTeamSolveParameters(uint slot)
 {
     HairRodParameters p = HairTeamFramesParameters(slot);
     const float seconds = gsT_Part[slot].w;
-    p.inverseStepSquared = 1.0f / (seconds * seconds);
+    const float solveSeconds = seconds * HairTeamTheta(slot); // (step S19b2: the theta step's solves at theta h)
+    p.inverseStepSquared = 1.0f / (solveSeconds * solveSeconds);
     p.substepSeconds = seconds;
     p.margin = gsT_Fallback[slot].w;
     p.staticFriction = gsT_Material[slot].x;
@@ -1377,7 +1386,7 @@ void HairTeamSolvePoint(RWStructuredBuffer<HairGuidePoint> guidePoints, RWStruct
         const uint row = HairRodScratchSlot(base + i);
         contact = HairRodPointContact(x, gsT_Mask[slot], gsT_Part[slot].x, p.margin, released, i, scratch[row + HAIR_ROD_SCRATCH_HELD],
             float4(0.0f, 0.0f, 0.0f, 0.0f), scratch[row + HAIR_ROD_SCRATCH_FACE], false, normalA, normalB, prescribed);
-        contact.keep *= HairRodSolveWeight(scratch, base + i);
+        contact.keep *= HairTeamWeight(slot, i);
     }
     rows = HairRodPointRows(frames, rests[rest + i], p, base, i, x, guidePoints[base + i - 1u].position, guidePoints[base + i - 2u].position,
         restPoints[rest + i].xyz, restPoints[rest + i - 1u].xyz, restPoints[rest + i - 2u].xyz, gsT_Fallback[slot].xyz, bendCompliance);
@@ -1838,7 +1847,7 @@ void HairTeamSolve(uint groupIndex, bool stepping, inout uint workSweeps, inout 
             }
             const bool finite = all(movedPoint == movedPoint);
             const float3 move = finite ? HairContactFilter(movedPoint, contact) + prescribed : float3(0.0f, 0.0f, 0.0f);
-            const float reaction = finite ? HairContactReaction(wanted, contact) * HairRodSolveWeight(simScratch, base + i) : 0.0f;
+            const float reaction = finite ? HairContactReaction(wanted, contact) * HairTeamWeight(slot, i) : 0.0f;
             // (Kept in its first scratch row, free after the elimination, and applied below: a chunk of the guide in a later round still
             // reads the points this one ends on.)
             simScratch[HairRodScratchSlot(base + i)] = float4(move, reaction);
@@ -2326,6 +2335,11 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
     const uint colliderCount = min(instanceStart.colliderListCount, HAIR_MAX_COLLIDERS_PER_INSTANCE);
     const bool advance = simStart.stepCount != 0u;
     const float shapeCompliance = simStart.shapeCompliance;
+    g_HairPullInSolve = shapeCompliance > 0.0f && (simStart.testFlags & HAIR_SIM_TEST_ROD_PULL_SOLVE) != 0u; // step S19b
+    g_HairWeightRow = HAIR_ROD_SCRATCH_POROUS;
+    g_HairTeamPull = g_HairPullInSolve ? shapeCompliance : 0.0f;
+    g_HairTeamTheta = advance && (simStart.testFlags & HAIR_SIM_TEST_ROD_THETA) != 0u; // step S19b2 (a frame of no step takes none: HairSimulate's thetaActive)
+    const uint thetaStamp = HAIR_GUIDE_STAMP(instanceIndex, simStart.frameNumber);
     const bool goalOutside = (simStart.testFlags & HAIR_SIM_TEST_GOAL_OUTSIDE) != 0u;
     const bool countTunnels = (simStart.testFlags & HAIR_SIM_TEST_COUNT_TUNNELS) != 0u && advance;
     const bool framesSettle = (simStart.testFlags & HAIR_SIM_TEST_FRAMES_SETTLE) != 0u; // step S16b, rod_frames_settle
@@ -2542,6 +2556,7 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                 float3 step = state.solverSeconds > 0.0f
                     ? (state.position - state.solverPrevious) * (substepSeconds / state.solverSeconds)
                     : float3(0.0f, 0.0f, 0.0f);
+                const float3 stepBefore = step; // step S19b2: x + h v, the theta step's inertial prediction
                 const float3 tangent = HairSafeNormalize(state.position - parentPosition, gsT_Fallback[slot].xyz);
                 const float3 air = HairAirVelocity(sim, airSource, state.position, dragPart.w, part.x);
                 const float3 relative = air * substepSeconds - step;
@@ -2556,9 +2571,17 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                 }
                 const float3 inertia = (state.rigid - state.previousRigid - gsT_Shift[slot].xyz) * dragPart.z;
                 const float3 gravityStep = sim.gravity * (substepSeconds * substepSeconds);
+                const float3 inertial = state.position + stepBefore + inertia;
                 state.solverPrevious = state.position + inertia;
                 state.solverSeconds = substepSeconds;
                 state.position += step + gravityStep + inertia;
+                const float theta = HairTeamTheta(slot);
+                if (theta < 1.0f)
+                {
+                    // Step S19b2: the theta step (HairSimulate's for the rod).
+                    state.position = HairRodThetaStart(guideFrames, sim.thetaRow + base + i, HAIR_THETA_INERTIAL_ROW(sim, base + i), thetaStamp, inertial,
+                        state.position, theta, substepSeconds);
+                }
                 guidePoints[base + i] = state;
             }
             AllMemoryBarrierWithGroupSync();
@@ -2606,56 +2629,6 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
         }
         decide = HairTeamAny((stepping ? HAIR_TEAM_ANY_STEP : 0u) | (restoring ? HAIR_TEAM_ANY_RESTORE : 0u), groupIndex);
 
-        // The approximate sort (HAIR_TEAM_SORTS): the part's points from 2 binned by expected cost, costly first: within reach of any of their
-        // guide's colliders (the collision work's gap and contact tests act there; HairColliderFar), or not. Lanes of a wave then take
-        // points of one kind, and a wave of cheap points does not wait on one costly point. Approximate: binned once a part, where the
-        // points are after the integration; the passes move them little, and the order changes no result.
-        bool sorted = false;
-        uint sortedRounds = taskRounds;
-        if ((decide & HAIR_TEAM_ANY_STEP) != 0u && advance && HAIR_TEAM_SORTS && gsT_ListCount * gsT_Stride <= HAIR_TEAM_ORDER)
-        {
-            if (groupIndex == 0u)
-            {
-                gsT_OrderFront = 0u;
-                gsT_OrderBack = 0u;
-            }
-            AllMemoryBarrierWithGroupSync();
-            for (t0 = 0u; t0 < taskRounds; ++t0)
-            {
-                uint slot;
-                uint i;
-                if (!HairTeamTask(t0, groupIndex, false, slot, i) || i < 2u || (gsT_Flags[slot] & HAIR_TEAM_RUN) == 0u)
-                {
-                    continue;
-                }
-                HairTeamColliderShift(slot);
-                const float3 x = guidePoints[gsT_Base[slot] + i].position;
-                const float reach = gsT_Fallback[slot].w + HAIR_ROD_CONTACT_BAND;
-                bool costly = false;
-                for (uint pending = gsT_Mask[slot] | gsT_Unmasked[slot]; pending != 0u && !costly; pending &= pending - 1u)
-                {
-                    costly = !HairColliderFar(firstbitlow(pending), x, reach);
-                }
-                uint k;
-                if (costly)
-                {
-                    InterlockedAdd(gsT_OrderFront, 1u, k);
-                    gsT_Order[k] = slot | (i << 8u);
-                }
-                else
-                {
-                    InterlockedAdd(gsT_OrderBack, 1u, k);
-                    gsT_Order[HAIR_TEAM_ORDER - 1u - k] = slot | (i << 8u);
-                }
-            }
-            AllMemoryBarrierWithGroupSync();
-            sorted = true;
-            sortedRounds = (gsT_OrderFront + gsT_OrderBack + HAIR_TEAM_THREADS - 1u) / HAIR_TEAM_THREADS;
-            // (A part whose points are largely near colliders is cooperative whatever its guides: contacts make each guide's sweeps long and
-            // the contact work spreads over the lanes; HAIR_TEAM_COSTLY.)
-            cooperative = cooperative || (HAIR_TEAM_COSTLY != 0u && gsT_OrderFront * 100u >= HAIR_TEAM_COSTLY * (gsT_OrderFront + gsT_OrderBack));
-        }
-
         // 3, 4r. A part taken back: every point to its kept state. Otherwise, from point 2: the shape pull toward the rigid pose, then
         //        the colliders projected (each push out starts the point's normal reaction).
         if ((decide & HAIR_TEAM_ANY_RESTORE) != 0u)
@@ -2686,11 +2659,11 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
         }
         if ((decide & HAIR_TEAM_ANY_STEP) != 0u && advance)
         {
-            for (t0 = 0u; t0 < sortedRounds; ++t0)
+            for (t0 = 0u; t0 < taskRounds; ++t0)
             {
                 uint slot;
                 uint i;
-                if (!HairTeamSortedTask(t0, groupIndex, sorted, slot, i))
+                if (!HairTeamTask(t0, groupIndex, false, slot, i))
                 {
                     continue;
                 }
@@ -2718,7 +2691,8 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                 if (shapeCompliance > 0.0f)
                 {
                     const float along = (float)i / (float)(n - 1u);
-                    const float compliance = shapeCompliance * along * along / (part.w * part.w);
+                    const float pullSeconds = part.w * HairTeamTheta(slot); // (step S19b2: at theta h)
+                    const float compliance = shapeCompliance * along * along / (pullSeconds * pullSeconds);
                     const float3 rootShift = gsT_Shift[slot].xyz;
                     float3 goal = headPosed ? HairRodPosePoint(HairTeamHeadStart(slot), HairTeamHeadEnd(), HairTeamHeadPose(slot), state.previousRigid + rootShift, state.rigid, share)
                                             : lerp(state.previousRigid + rootShift, state.rigid, share);
@@ -2727,6 +2701,11 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                         goal = HairRodGoalOutside(goal, colliderMask, share, margin);
                     }
                     position = position + (goal - position) / (1.0f + compliance);
+                    if (g_HairPullInSolve)
+                    {
+                        const uint weightSlot = HairRodScratchSlot(base + i) + g_HairWeightRow;
+                        simScratch[weightSlot] = HairRodPullWeighted(simScratch[weightSlot], compliance); // step S19b
+                    }
                 }
                 const float3 integrated = position;
                 float reaction = 0.0f;
@@ -2819,7 +2798,10 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                     frame = HairRodLoadFrame(guideFrames, base + k, 0u);
                 }
                 const float3 direction = HairSfNormalizeOrTurned(next - at, frame, restDirection);
-                HairRodStoreFrame(guideFrames, base + k, 0u, HairRodTransportFrame(frame, restDirection, direction));
+                const float theta = HairTeamTheta(slot);
+                const float predict = advance && k != 0u && theta < 1.0f ? HairRodFramePredictOf(gsT_Part[slot].w) * gsT_Part[slot].w : 0.0f; // step S19b2
+                HairRodStoreFrame(guideFrames, base + k, 0u, HairRodPredictFrame(HairRodTransportFrame(frame, restDirection, direction), direction, predict,
+                    guideFrames, HAIR_THETA_INERTIAL_ROW(simFrame[0], base + k + 1u)));
             }
             AllMemoryBarrierWithGroupSync();
             // (Step S13c: a part whose longest guide has HAIR_TEAM_SOLVE_LONG points or more takes the cooperative solve whatever its guides:
@@ -2885,11 +2867,11 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
             {
                 break;
             }
-            for (t0 = 0u; t0 < sortedRounds; ++t0)
+            for (t0 = 0u; t0 < taskRounds; ++t0)
             {
                 uint slot;
                 uint i;
-                if (!HairTeamSortedTask(t0, groupIndex, sorted, slot, i) || i < 2u || (gsT_Flags[slot] & HAIR_TEAM_PASS) == 0u || HairRodBit(gsT_Pins[slot], i))
+                if (!HairTeamTask(t0, groupIndex, false, slot, i) || i < 2u || (gsT_Flags[slot] & HAIR_TEAM_PASS) == 0u || HairRodBit(gsT_Pins[slot], i))
                 {
                     continue; // (step S7: pins are not collided)
                 }
@@ -3096,8 +3078,8 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                             const HairGuidePoint above = guidePoints[base + constraint + 2u];
                             normalAfter = HairSafeNormalizeOrRest(above.position - upper.position, above.rigid - upper.rigid, fallback);
                         }
-                        const float lowerWeight = lowerPinned ? 0.0f : HairRodSolveWeight(simScratch, base + constraint);
-                        const float upperWeight = upperPinned ? 0.0f : HairRodSolveWeight(simScratch, base + constraint + 1u);
+                        const float lowerWeight = lowerPinned ? 0.0f : HairTeamWeight(slot, constraint);
+                        const float upperWeight = upperPinned ? 0.0f : HairTeamWeight(slot, constraint + 1u);
                         a = -lowerWeight * dot(normalBefore, normal);
                         b = lowerPinned && upperPinned ? (constraint == 1u ? 1.0f : 2.0f) : lowerWeight + upperWeight + gsT_Material[slot].z;
                         c = -upperWeight * dot(normal, normalAfter);
@@ -3115,7 +3097,7 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                     const float3 move = normal * multiplier - normalAfter * multiplierAfter;
                     if (strainBefore > HAIR_ROD_STRETCH_BOUND_ABOVE) // the bounded path (friction through the solve: HairSimulateRodCS)
                     {
-                        const float upperWeight = HairRodBit(pins, i) ? 0.0f : HairRodSolveWeight(simScratch, base + i);
+                        const float upperWeight = HairRodBit(pins, i) ? 0.0f : HairTeamWeight(slot, i);
                         simScratch[HairRodScratchSlot(base + i)] = float4(move * upperWeight, 0.0f);
                         if (j == 0u)
                         {
@@ -3123,9 +3105,9 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                         }
                         bound = 1u;
                     }
-                    else if ((pins.x | pins.y) != 0u)
+                    else if ((pins.x | pins.y) != 0u || g_HairPullInSolve)
                     {
-                        guidePoints[base + i].position += move * (HairRodBit(pins, i) ? 0.0f : 1.0f);
+                        guidePoints[base + i].position += move * (HairRodBit(pins, i) ? 0.0f : HairTeamWeight(slot, i)); // (step S19b: the pull's)
                     }
                     else
                     {
@@ -3174,8 +3156,8 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                     const HairGuidePoint above = guidePoints[base + constraint + 2u];
                     normalAfter = HairSafeNormalizeOrRest(above.position - upper.position, above.rigid - upper.rigid, fallback);
                 }
-                const float lowerWeight = lowerPinned ? 0.0f : HairRodSolveWeight(simScratch, base + constraint);
-                const float upperWeight = upperPinned ? 0.0f : HairRodSolveWeight(simScratch, base + constraint + 1u);
+                const float lowerWeight = lowerPinned ? 0.0f : HairTeamWeight(slot, constraint);
+                const float upperWeight = upperPinned ? 0.0f : HairTeamWeight(slot, constraint + 1u);
                 const float offDiagonal = -lowerWeight * dot(normalBefore, normal);
                 const uint row = HairRodScratchSlot(base + i);
                 simScratch[row + 3u] = float4(offDiagonal, lowerWeight + upperWeight + gsT_Material[slot].z, length(restDelta) - length(delta), dot(normal, normalAfter));
@@ -3276,12 +3258,13 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                 const bool pinnedGuide = (pins.x | pins.y) != 0u;
                 if ((gsT_Flags[slot] & HAIR_TEAM_BOUND) != 0u)
                 {
-                    const float upperWeight = HairRodBit(pins, i) ? 0.0f : HairRodSolveWeight(simScratch, base + i);
+                    const float upperWeight = HairRodBit(pins, i) ? 0.0f : HairTeamWeight(slot, i);
                     simScratch[HairRodScratchSlot(base + i)] = float4((own.yzw * own.x - after.yzw * after.x) * upperWeight, 0.0f);
                 }
-                else if (pinnedGuide)
+                else if (pinnedGuide || g_HairPullInSolve)
                 {
-                    const float upperWeight = HairRodBit(pins, i) ? 0.0f : 1.0f;
+                    // (Step S19b: with the pull in the solve, each point's inverse mass, as the forward sweep took it.)
+                    const float upperWeight = HairRodBit(pins, i) ? 0.0f : HairTeamWeight(slot, i);
                     guidePoints[base + i].position += (own.yzw * own.x - after.yzw * after.x) * upperWeight;
                 }
                 else
@@ -3495,6 +3478,37 @@ void HairSimulateTeam(uint3 groupId, uint groupIndex)
                 ++t_twistIterations;
                 t_workSweeps += 2u;
                 framing = turned > (framesSettle ? HAIR_ROD_TWIST_SETTLE : HAIR_ROD_TWIST_TOLERANCE) && iteration + 1u < HAIR_ROD_TWIST_ITERATIONS;
+            }
+        }
+        // 7t. Step S19b2: the theta step's end of every point of an accepted part (HairRodThetaEnd).
+        const bool thetaEnd = framed && advance && HairTeamTheta(min(slotMine, HAIR_TEAM_GUIDES - 1u)) < 1.0f;
+        if (thetaEnd)
+        {
+            gsT_Flags[slotMine] |= HAIR_TEAM_THETA;
+        }
+        if (HairTeamAny(thetaEnd ? 1u : 0u, groupIndex) != 0u)
+        {
+            for (t0 = 0u; t0 < taskRounds; ++t0)
+            {
+                uint slot;
+                uint i;
+                if (!HairTeamTask(t0, groupIndex, false, slot, i) || i < 2u || (gsT_Flags[slot] & HAIR_TEAM_THETA) == 0u)
+                {
+                    continue;
+                }
+                const uint base = gsT_Base[slot];
+                const HairSimFrameGPU sim = simFrame[0];
+                const uint inertialSlot = HAIR_THETA_INERTIAL_ROW(sim, base + i);
+                if (HairRodBit(gsT_Pins[slot], i))
+                {
+                    guideFrames[inertialSlot].w = 0.0f;
+                    continue;
+                }
+                const uint rest = gsT_Rest[slot];
+                HairRodThetaEnd(guidePoints, guideFrames, sim.thetaRow + base + i, inertialSlot, thetaStamp, base + i, guidePoints[base + i].position,
+                    HairTeamTheta(slot), gsT_Part[slot].w, (gsT_Flags[slot] & HAIR_TEAM_GUARDED) != 0u,
+                    simScratch[HairRodScratchSlot(base + i - 1u) + HAIR_ROD_SCRATCH_GUARD + 2u],
+                    HairSfNormalize(guideRest[rest + i].xyz - guideRest[rest + i - 1u].xyz, gsT_Fallback[slot].xyz));
             }
         }
         if (framed)

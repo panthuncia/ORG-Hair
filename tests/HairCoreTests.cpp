@@ -656,7 +656,7 @@ int main(int argc, char** argv)
     }
     // Step S4c's options on for every CPU rod test (HairRodCpu.h's RodSettings defaults): contact admission, fold-aware bend.
     br::hair::rodcpu::g_defaultFriction = std::getenv("HAIR_ROD_TEST_FRICTION") != nullptr && std::atoi(std::getenv("HAIR_ROD_TEST_FRICTION")) != 0;
-    br::hair::rodcpu::g_defaultPullSolve = std::getenv("HAIR_ROD_TEST_PULL_SOLVE") != nullptr && std::atoi(std::getenv("HAIR_ROD_TEST_PULL_SOLVE")) != 0;
+    if (const char* v = std::getenv("HAIR_ROD_TEST_PULL_SOLVE")) br::hair::rodcpu::g_defaultPullSolve = std::atoi(v) != 0; // (step S19b: on by default)
     if (const char* v = std::getenv("HAIR_ROD_TEST_TWIST_RATIO")) br::hair::rodcpu::g_defaultTwistRatio = static_cast<float>(std::atof(v));
     if (std::getenv("HAIR_ROD_S4C_ONLY") != nullptr) {
         // Step S4c's contact admission and fold tests alone (HairRodLingerTests.cpp).

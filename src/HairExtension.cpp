@@ -291,6 +291,8 @@ void AppendPlanRevision(std::vector<uint64_t>& out, const HairFramePlan& plan)
     org::modules::AppendRevision(out, plan.simulateGroups);
     org::modules::AppendRevision(out, plan.fastGroups);
     org::modules::AppendRevision(out, plan.fastLanesLog2); // step S17h
+    org::modules::AppendRevision(out, plan.mainLanesLog2); // step S18b
+    org::modules::AppendRevision(out, plan.gatherPoints); // step S18d
     org::modules::AppendRevision(out, plan.restInline);
     org::modules::AppendRevision(out, plan.team);
     org::modules::AppendRevision(out, plan.teamCooperative);
@@ -463,6 +465,7 @@ struct HairSimulateBindings {
     org::modules::ModulePipeline pipelineCosserat; // and its cosserat solver
     org::modules::ModulePipeline pipelineRodTeam; // step S12d: the rod solver's team kernel (hair.sim dispatch "team")
     org::modules::ModulePipeline pipelineSort; // step S16c: its guides' order (hair.sim team_order)
+    org::modules::ModulePipeline pipelineGather; // step S18d: the frame start's grid gather, every guide point at once
     // Step S15a: the split kernels (hair.sim dispatch "split"): frame start, the part's four phases, the parts left, frame end.
     struct SplitPipelines { org::modules::ModulePipeline clear, beginStart, solve, solveSerial, tail, finish, end; };
     SplitPipelines split;
@@ -500,6 +503,8 @@ public:
             L"HairShaders/hairSimulate.hlsl", L"HairSimulateRodTeamCS", "Hair.SimulateRodTeam");
         bindings.pipelineSort = m_declarer.Compute(
             L"HairShaders/hairSimulate.hlsl", L"HairSimulateSortCS", "Hair.SimulateSort");
+        bindings.pipelineGather = m_declarer.Compute(
+            L"HairShaders/hairSimulate.hlsl", L"HairSimulateGatherCS", "Hair.SimulateGather");
         // Step S15a: the split kernels (hairSimulateSplitKernels.hlsli), compiled with HAIR_SIM_SPLIT.
         {
             const auto split = [this](const wchar_t* entry, const char* name) {
@@ -612,6 +617,15 @@ public:
             org::modules::record::DispatchCompute(recording, bindings.pipelineSort, constants, frame.plan.simulateGroups);
             recording.UavBarrier();
         }
+        // Step S18d: the frame start's grid gather for every guide point of both dispatches' rows (HairSimulateGatherCS), one thread a point,
+        // before the solvers' kernels, which apply it (HAIR_SIM_PREGATHERED; the split kernels keep their own, HairTeamPreGather).
+        const std::uint32_t gatherRows = frame.plan.simulateGroups + frame.plan.fastGroups;
+        if (frame.plan.grid && gatherRows != 0u && frame.plan.gatherPoints > 2u && !(frame.plan.team && frame.plan.split)) {
+            constants[12] = 0u;
+            org::modules::record::DispatchCompute(recording, bindings.pipelineGather, constants, gatherRows, frame.plan.gatherPoints - 2u);
+            recording.UavBarrier();
+            constants[4] = 1u;
+        }
         if (frame.plan.simulateGroups != 0u && frame.plan.team && frame.plan.split) {
             // Step S15a: the split kernels, each behind a barrier (the group's state in Hair.SplitThreads and Hair.SplitGroups between them).
             constants[37] = recording.Index(bindings.splitThreads);
@@ -659,9 +673,12 @@ public:
             constants[45] = 0u;
             org::modules::record::DispatchCompute(recording, kernels.end, constants, frame.plan.simulateGroups);
         } else if (frame.plan.simulateGroups != 0u) {
+            // Step S18b: the fast solver's kernel takes its lanes a guide here too (bits 8-11; 0 unless a guide needs them).
+            const bool fastMain = !frame.plan.team && !frame.plan.rod && !frame.plan.cosserat;
+            constants[34] |= fastMain ? frame.plan.mainLanesLog2 << 8u : 0u;
             org::modules::record::DispatchCompute(recording,
                 frame.plan.team ? bindings.pipelineRodTeam : frame.plan.rod ? bindings.pipelineRod : (frame.plan.cosserat ? bindings.pipelineCosserat : bindings.pipeline), constants,
-                frame.plan.simulateGroups);
+                fastMain ? frame.plan.simulateGroups << frame.plan.mainLanesLog2 : frame.plan.simulateGroups);
         }
         // Step S9: the far tier's instances, by the fast solver, after the frame solver's (disjoint rows: no barrier); step S17b:
         // and the instances that chose the fast solver (HairInstanceInfo::solver).

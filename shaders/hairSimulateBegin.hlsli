@@ -65,6 +65,14 @@
     const HairGuidePointRange range = guidePointRanges[instance.guideBase + rank];
     const uint pointCount = range.count;
     const uint base = instance.guidePointBase + range.offset;
+#ifdef HAIR_SIM_FAST_KERNEL
+    // Step S18b: the guide's positions go in the group's memory for the substeps (hairSimulate.hlsl's gs_FastChain); the CPU gives the
+    // dispatch the lanes its longest guide needs, so this only guards the group memory.
+    if (pointCount > HAIR_FAST_CHAIN_POINTS(HAIR_SIM_FAST_LANES_LOG2))
+    {
+        HAIR_SIM_LEAVE;
+    }
+#endif
     // Step S9: the solver's scratch rows are lent for the frame (HairInstanceGPU::simScratchBase); an instance of the far tier
     // (the fast solver) may have none (step S17d2: its bend solve then takes the sweep). The fast solver keeps the frames of an instance whose rows
     // have them (HAIR_SIM_FLAG_ROD: the frame's solver keeps frames, and the far tier carries them).
@@ -232,11 +240,16 @@
             float unused = 0.0f;
 #ifdef HAIR_SIM_TEAM_FRAME
             if (t_preGathered)
+#else
+            if (HAIR_SIM_PREGATHERED != 0u && HairGridPreGathers(instance, sim, gridState, storedState, pointCount))
+#endif
             {
-                // Step S16b: worked out by the group's threads before the frame's start (HairTeamPreGather, hairSimulateTeam.hlsli).
+                // Step S16b: worked out by the group's threads before the frame's start (HairTeamPreGather, hairSimulateTeam.hlsli); step S18d:
+                // by the pass's gather dispatch (HairSimulateGatherCS, HairGridPreGathers) for every kernel, over the guide's lanes in the
+                // fast one (HairGridGather's order: each lane's points, then the lanes' sums).
                 RWStructuredBuffer<float4> gatherScratch = ResourceDescriptorHeap[HAIR_SIM_SCRATCH];
                 const float gatherSeconds = guidePoints[base + 2u].solverSeconds;
-                for (uint gatherPoint = 2u; gatherPoint < pointCount; ++gatherPoint)
+                for (uint gatherPoint = 2u + HAIR_SIM_LANE_FIRST; gatherPoint < pointCount; gatherPoint += HAIR_SIM_LANE_STRIDE)
                 {
                     const uint gatherRow = HairRodScratchSlot(base + gatherPoint);
                     const float4 gathered = gatherScratch[gatherRow];
@@ -247,9 +260,13 @@
                         guidePoints[base + gatherPoint].solverPrevious -= gathered.xyz * gatherSeconds;
                     }
                 }
+#ifdef HAIR_SIM_FAST_KERNEL
+                HAIR_SIM_LANE_SYNC();
+                gridPicSum = HairLaneSum(gridPicSum);
+                gridPressureSum = HairLaneSum(gridPressureSum);
+#endif
             }
             else
-#endif
             HairGridGather(guidePoints, guideRest, grid, instance, gridState, sim, reference, base, restBase, pointCount, true, gridPicSum,
                 gridPressureSum, unused);
             gridPoints = pointCount - 2u;
@@ -457,6 +474,30 @@
     // Whether time passes this frame. A frame whose time has not filled a step yet takes none, and the hair then goes
     // with its root as it is: every point moves as the root does.
     const bool advance = sim.stepCount != 0u;
+    // The instance's own transform: its attach bone's when it has one, and the entity's. Its roots' pose path (step S4d: the pins,
+    // the shape pull's goal) follows it, as its own colliders do (the collider pass put those in the world from the same transforms).
+    float4x4 colliderTransform = object.model;
+    float4x4 previousColliderTransform = object.prevModel;
+    if (instance.skinningInstanceSlot != HAIR_INVALID_INDEX && instance.attachBone != HAIR_INVALID_INDEX)
+    {
+        const OrgSkinningInstanceInfo info = HairLoadSkinningInstance(instance.skinningInstanceSlot);
+        if (instance.attachBone < info.boneCount)
+        {
+            colliderTransform = mul(HairLoadBoneMatrix(info.transformOffsetMatrices + instance.attachBone), object.model);
+            previousColliderTransform = mul(HairLoadBoneMatrix(info.previousTransformOffsetMatrices + instance.attachBone), object.prevModel);
+        }
+    }
+    // The rigid pose within the frame (step S4d's pose path; since step S4e the only path): the head's, from the frame's previous
+    // pose (the root shift on it, added in the loop below at the root) to this one, interpolated at every substep and not the
+    // chord of every point it moves: the pins and the shape pull's goal take it, and every collider takes its own transform's
+    // (HairColliderEnds). A frame whose transform does not turn keeps the chord, which is then the same path.
+    HairRodPose headStart = HairPoseOf(previousColliderTransform, float3(0.0f, 0.0f, 0.0f));
+    HairRodPose headEnd = HairPoseOf(colliderTransform, float3(0.0f, 0.0f, 0.0f));
+    // Step S18a (hair.sim relative_substeps): the fastest point's speed relative to where the rigid pose path carries it over the
+    // frame (its velocity less (carried - position) / seconds), for the substeps.
+    const bool relativeSubsteps = advance && (sim.testFlags & HAIR_SIM_TEST_RELATIVE_SUBSTEPS) != 0u;
+    const float advanceSeconds = sim.stepSeconds * (float)sim.stepCount;
+    float relativeFastest = 0.0f;
     uint pointIndex;
     for (pointIndex = 0u; pointIndex < pointCount; ++pointIndex)
     {
@@ -497,12 +538,19 @@
             {
                 rootShift = state.position - state.previousRigid;
                 rootMove = state.rigid - state.position;
+                headStart.translation += rootShift;
             }
             else if (pointIndex > 1u)
             {
                 if (state.solverSeconds > 0.0f)
                 {
                     fastest = max(fastest, distance(state.position, state.solverPrevious) / state.solverSeconds);
+                    if (relativeSubsteps)
+                    {
+                        const float3 carried = HairRodPoseCarry(headStart, headEnd, state.position);
+                        relativeFastest = max(relativeFastest,
+                            length((state.position - state.solverPrevious) / state.solverSeconds - (carried - state.position) / advanceSeconds));
+                    }
                 }
                 if (!advance)
                 {
@@ -514,25 +562,6 @@
         guidePoints[base + pointIndex] = state;
     }
 
-    // The instance's own transform: its attach bone's when it has one, and the entity's. Its roots' pose path (step S4d: the pins,
-    // the shape pull's goal) follows it, as its own colliders do (the collider pass put those in the world from the same transforms).
-    float4x4 colliderTransform = object.model;
-    float4x4 previousColliderTransform = object.prevModel;
-    if (instance.skinningInstanceSlot != HAIR_INVALID_INDEX && instance.attachBone != HAIR_INVALID_INDEX)
-    {
-        const OrgSkinningInstanceInfo info = HairLoadSkinningInstance(instance.skinningInstanceSlot);
-        if (instance.attachBone < info.boneCount)
-        {
-            colliderTransform = mul(HairLoadBoneMatrix(info.transformOffsetMatrices + instance.attachBone), object.model);
-            previousColliderTransform = mul(HairLoadBoneMatrix(info.previousTransformOffsetMatrices + instance.attachBone), object.prevModel);
-        }
-    }
-    // The rigid pose within the frame (step S4d's pose path; since step S4e the only path): the head's, from the frame's previous
-    // pose (the root shift on it) to this one, interpolated at every substep and not the chord of every point it moves: the pins
-    // and the shape pull's goal take it, and every collider takes its own transform's (HairColliderEnds). A frame whose transform
-    // does not turn keeps the chord, which is then the same path.
-    HairRodPose headStart = HairPoseOf(previousColliderTransform, rootShift);
-    HairRodPose headEnd = HairPoseOf(colliderTransform, float3(0.0f, 0.0f, 0.0f));
     const bool headPosed = any((float3x3)colliderTransform != (float3x3)previousColliderTransform);
     // Step S11d: the guide's colliders are its group's (its instance's list, HairLoadGroupColliders). An own collider starts the
     // frame at the guide's root shift. While none of them moved, turned or was placed (`collidersStill`) the broad phase cannot
@@ -621,6 +650,7 @@
     const float broadSeconds = advance ? sim.stepSeconds * (float)sim.stepCount : 0.0f;
     const float broadRelax = physicalDrag ? 1.0f : saturate(instance.drag * broadSeconds);
     float colliderTravel = 0.0f;
+    float colliderRelativeTravel = 0.0f; // step S18a: relative to the pose path (relative_substeps only)
     uint colliderMask = 0u;
     uint keptFlags = 0u;
 
@@ -655,7 +685,7 @@
         {
             colliderMask = HairBroadMask(solidColliders, guidePoints, base, pointCount,
                 HairBroadGrow(sim, airSource, guidePoints[base].rigid, broadSeconds, broadRelax, fieldRelativeMax, fastest, collisionMargin),
-                headStart, headEnd, headPosed, colliderTravel, keptFlags);
+                headStart, headEnd, headPosed, relativeSubsteps, colliderTravel, colliderRelativeTravel, keptFlags);
         }
         // Step S11d: in a frame its colliders were placed (the list changed, or a kept one placed by the teleport rule), every guide
         // takes every collider: a collider put into the hair pushes points out by its depth, which the growth does not bound (one
@@ -779,12 +809,17 @@
     // When time passes there are enough substeps for how far the root goes, how far the guide's fastest point would and
     // how far the colliders go. Otherwise one substep of no length puts the kinematic points on the root and takes the
     // rest out of the colliders, which have turned with the entity where the points only moved with the root.
-    const uint askedSubsteps = advance ? sim.stepCount * max(sim.substeps, 1u) : 1u;
+    // (Step S18a: the fast solver's own count a step, hair.sim fast_substeps, when it has one.)
+    const uint baseSubsteps = max(fast && sim.fastSubsteps != 0u ? sim.fastSubsteps : sim.substeps, 1u);
+    const uint askedSubsteps = advance ? sim.stepCount * baseSubsteps : 1u;
     // (Step S10e: a guide whose last frame could not meet the guard's tolerance leaves its fastest point out: see
     // HAIR_GUIDE_STATE_FRUSTRATED.)
     const bool frustrated = rod && (guideState & HAIR_GUIDE_STATE_FRUSTRATED) != 0u;
-    const float travel = advance
-        ? max(max(length(rootMove), frustrated ? 0.0f : fastest * sim.stepSeconds * (float)sim.stepCount), colliderTravel) : 0.0f;
+    // (Step S18a, relative_substeps: the pins ride the pose path exactly, so the root's travel is left out, and the fastest point and the
+    // colliders count by their travel relative to it, HairBroadMask's relativeTravel; the guide takes the less of that and the world travel.)
+    const float worldTravel = max(max(length(rootMove), frustrated ? 0.0f : fastest * sim.stepSeconds * (float)sim.stepCount), colliderTravel);
+    const float relativeTravel = max(frustrated ? 0.0f : relativeFastest * advanceSeconds, colliderRelativeTravel);
+    const float travel = !advance ? 0.0f : relativeSubsteps ? min(worldTravel, relativeTravel) : worldTravel;
     uint substepCount = reset || pointCount < 3u || asleep ? 0u
         : coverWhole ? 1u // step S11e: a wholly pinned guide (its points are carried, nothing is solved)
         : clamp((uint)ceil(travel / HAIR_SIM_SUBSTEP_TRAVEL), askedSubsteps, max(askedSubsteps, HAIR_SIM_MAX_SUBSTEPS));
@@ -809,7 +844,7 @@
     // (Step S10a: not const; a guarded part sets these for its own length, as the loop below does.)
     float substepSeconds = advance && substepCount != 0u
         ? sim.stepSeconds * (float)sim.stepCount / (float)substepCount
-        : sim.stepSeconds / (float)max(sim.substeps, 1u);
+        : sim.stepSeconds / (float)baseSubsteps;
     // The drag is the groom's (GroomPhysicalMaterial::drag; step S17c: the fast solver's too, before hair.sim damping).
     const float drag = instance.drag;
     float dragShare = 1.0f - exp(-drag * substepSeconds);
@@ -817,6 +852,7 @@
     float stretchCompliance = sim.stretchCompliance / (substepSeconds * substepSeconds);
     // The shape pull: the frame's solver's, or the fast solver's for an instance of the far tier (step S9) or one that chose it (S17b).
     const float shapeCompliance = framed ? sim.shapeCompliance : sim.fastShapeCompliance;
+    g_HairPullInSolve = rod && shapeCompliance > 0.0f && (sim.testFlags & HAIR_SIM_TEST_ROD_PULL_SOLVE) != 0u; // step S19b
     // The rod solver's: how far its rest state moves rest offsets and lengths (both scale with gravity), drag along the
     // strand at half the rate across it (a thin cylinder's, by slender-body theory), the share of the root's motion
     // each substep hands the points directly, and its material.

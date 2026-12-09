@@ -326,6 +326,10 @@ namespace {
     struct MotionResult {
         float strain = 0.0f, penetration = 0.0f, leader = 0.0f, deviation = 0.0f, settle = -1.0f, sag = 0.0f, endSpeed = 0.0f;
         float speedAfter[3] = { 0.0f, 0.0f, 0.0f }; // mean point speed 0.25, 0.5 and 1 s after the motion
+        float decay = -1.0f, peakSpeed = 0.0f;       // step S19b: the after-motion e-folding time (s), the peak mean point speed (m/s)
+        float restBefore = 0.0f, restAfter = 0.0f, restMoved = 0.0f; // step S19b2 (mode 3): offset from the rigid pose p95 before / after the turn, and the move between
+        float restContinued = 0.0f; // step S19b2 (mode 3, HAIR_S19B2_CONTINUE substeps): the move between after 3 s more at that count
+        float fastestPeak = 0.0f;   // step S19c: the fastest point over the motion's frames (m/s)
     };
 
     // hair_stress.cs's `drop` (0.30 s free fall, stopped at 6 g) or `shake_hard` (yaw +-40 degrees at 3 Hz, 2.25 cycles), 4 substeps of
@@ -335,39 +339,145 @@ namespace {
     int g_diag = 0;
     float g_shapeCompliance = 0.01f; // hair.sim shape_compliance (the fast solver's pull); step S17e's study varies it
     float g_headRadius = 0.0885f;     // step S17e's study: the Yuksel models' head
-    MotionResult RunMotion(std::vector<Strand> guides, bool drop, const FastSettings& f)
+    int g_substeps = 4;               // step S18c's study: substeps a 1/60 s frame (RunMotion, RestSpeeds, Release)
+    float g_drag = -1.0f;             // step S19b's study: >= 0 replaces the drag rate (RodSettings::damping) in RunMotion and Release
+    // Step S18c's study: g_rodPasses >= 0 steps the rod (rodcpu::Substep, that many stretch passes, its own pull 0.005) in place of the
+    // fast solver; the fast stats from its end state.
+    int g_rodPasses = -1;
+    bool g_rodPullInSolve = true; // step S19b's study: RodSettings::pullInSolve for the rod's runs
+    bool g_rodTheta = false;      // step S19b's study: RodSettings::theta for the rod's runs
+    // Step S19b2's study: changes to the rod's settings by name (RodTweak).
+    std::string g_rodTweak;
+    RodSettings g_hookSettings;
+    void ResolveHook(int phase, const Strand& strand, float h)
     {
+        if (phase != 4) return;
+        RodSettings s = g_hookSettings;
+        s.substepSeconds = h;
+        rodcpu::SubstepStats stats;
+        rodcpu::CarryFrames(const_cast<Strand&>(strand));
+        rodcpu::ContactSolve(const_cast<Strand&>(strand), s, stats);
+    }
+    void RodTweak(RodSettings& s)
+    {
+        rodcpu::g_substepHook = nullptr;
+        if (g_rodTweak.find("resolve") != std::string::npos) {
+            g_hookSettings = s;
+            rodcpu::g_substepHook = ResolveHook;
+        }
+        if (g_rodTweak.find("twist16") != std::string::npos) {
+            s.twistIterations = 16;
+            s.twistTolerance = 1.0e-7f;
+        }
+        if (g_rodTweak.find("twist1") != std::string::npos && g_rodTweak.find("twist16") == std::string::npos) s.twistIterations = 1;
+        if (g_rodTweak.find("passes1") != std::string::npos) s.stretchPasses = 1;
+        if (g_rodTweak.find("passes6") != std::string::npos) s.stretchPasses = 6;
+        if (g_rodTweak.find("pull0") != std::string::npos) s.shapeCompliance = 0.0f;
+        if (g_rodTweak.find("nosearch") != std::string::npos) s.framesSearch = false;
+        if (g_rodTweak.find("drag0") != std::string::npos) s.damping = 0.0f;
+        if (g_rodTweak.find("tw0") != std::string::npos) s.solveTwistScale = 1.0e-6f;
+        if (g_rodTweak.find("tw4") != std::string::npos) s.solveTwistScale = 4.0f;
+        if (const std::size_t at = g_rodTweak.find("tws"); at != std::string::npos) s.solveTwistScale = static_cast<float>(std::atof(g_rodTweak.c_str() + at + 3));
+        if (g_rodTweak.find("twh") != std::string::npos) s.solveTwistScale = std::min(1.0f, (1.0f / 240.0f) / s.substepSeconds); // (h_ref / h)
+        if (g_rodTweak.find("nocarry") != std::string::npos) s.carryFrames = false;
+        rodcpu::g_framePredictScale = 1.0f;
+        if (const std::size_t at = g_rodTweak.find("fp"); at != std::string::npos) rodcpu::g_framePredictScale = static_cast<float>(std::atof(g_rodTweak.c_str() + at + 2));
+        if (g_rodTweak.find("pullx4") != std::string::npos) s.shapeCompliance *= 4.0f;
+        if (g_rodTweak.find("pullx025") != std::string::npos) s.shapeCompliance *= 0.25f;
+    }
+    FastStats StudySubstep(Strand& g, RodSettings s, const FastSettings& f, Float3 air = Float3{})
+    {
+        if (g_rodPasses < 0) return Substep(g, s, f, air);
+        s.stretchPasses = g_rodPasses;
+        if (s.shapeCompliance == 0.01f) s.shapeCompliance = 0.005f;
+        s.pullInSolve = g_rodPullInSolve;
+        s.theta = g_rodTheta;
+        RodTweak(s);
+        rodcpu::Substep(g, s, air);
+        FastStats stats;
+        stats.strain = FastMaxStrain(g);
+        for (int j = 2; j < static_cast<int>(g.x.size()); ++j) {
+            if (FastPinned(g, j)) continue;
+            stats.penetration = std::max(stats.penetration, -rodcpu::NearestGap(g, g.x[j], s));
+        }
+        return stats;
+    }
+    MotionResult RunMotionMode(std::vector<Strand> guides, int mode, const FastSettings& f);
+    MotionResult RunMotion(std::vector<Strand> guides, bool drop, const FastSettings& f) { return RunMotionMode(std::move(guides), drop ? 1 : 0, f); }
+    // Step S19b: mode 0 shake_hard, 1 drop, 2 a wind gust (still head; 4 m/s along +x for 0.5 s, then still air). Also the after-motion decay (the
+    // e-folding time of the mean point speed over the 1.5 s after the motion, a log-linear fit, as the S19a tools' ts.py) and the peak mean speed.
+    // Step S19b2: mode 3 hair_stress.cs's turn after a 2 s release (yaw 180 degrees in 0.4 s on a cosine profile, held), and the rest offsets
+    // before and after it (MotionResult::restBefore / restAfter / restMoved, in the head's frame).
+    MotionResult RunMotionMode(std::vector<Strand> guides, int mode, const FastSettings& f)
+    {
+        const bool drop = mode == 1;
+        std::vector<float> after;
         RodSettings s;
+        s.substepSeconds = 1.0f / (60.0f * static_cast<float>(g_substeps));
         if (g_diag == 1) s.staticFriction = s.kineticFriction = 0.0f;
         if (g_diag == 2) s.head = false;
         s.headRadius = g_headRadius; // the roots' sphere less the margin and a little: points 1 outside
         s.neck = false;
         s.shapeCompliance = g_shapeCompliance;
+        if (g_drag >= 0.0f) s.damping = g_drag;
         MotionResult r;
+
         const float h = s.substepSeconds;
-        const float motionEnd = drop ? 0.35f : 0.75f;
+        // (Step S19c study: HAIR_S19C_WIND m/s for HAIR_S19C_GUST s, HAIR_S19C_NECK=1 the neck capsule, for the gust.)
+        const float windSpeed = std::getenv("HAIR_S19C_WIND") ? static_cast<float>(std::atof(std::getenv("HAIR_S19C_WIND"))) : 4.0f;
+        const float gustSeconds = std::getenv("HAIR_S19C_GUST") ? static_cast<float>(std::atof(std::getenv("HAIR_S19C_GUST"))) : 0.5f;
+        if (std::getenv("HAIR_S19C_NECK")) s.neck = true;
+        const float motionEnd = mode == 3 ? 2.4f : mode == 2 ? gustSeconds : drop ? 0.35f : 0.75f;
+        std::vector<Float3> restOffsets; // (mode 3: the offsets from the rigid pose at the turn's start)
+        std::vector<std::vector<HairQuat>> restFrames; // (and the frames there, in the head's frame)
+        auto offsets = [&](HairQuat root) {
+            std::vector<Float3> o;
+            for (const Strand& g : guides) {
+                for (std::size_t j = 2; j < g.x.size(); ++j) o.push_back(HairQuatRotate(HairQuatConjugate(root), g.x[j] - g.rigid[j]));
+            }
+            return o;
+        };
+        auto p95 = [](std::vector<float> v) {
+            std::sort(v.begin(), v.end());
+            return v.empty() ? 0.0f : v[static_cast<std::size_t>(0.95 * static_cast<double>(v.size() - 1))];
+        };
+        HairQuat lastRoot = HairQuatIdentity();
         int still = 0;
         for (int frame = 0; frame < static_cast<int>((motionEnd + 3.0f) * 60.0f); ++frame) {
             const float frameEnd = static_cast<float>(frame + 1) / 60.0f;
             float meanSpeed = 0.0f, deviation = 0.0f, fastest = 0.0f;
             int count = 0;
-            for (int k = 1; k <= 4; ++k) {
-                const float t = frameEnd - (4 - k) * h;
+            for (int k = 1; k <= g_substeps; ++k) {
+                const float t = frameEnd - (g_substeps - k) * h;
                 HairQuat root = HairQuatIdentity();
                 Float3 offset{};
-                if (drop) {
+                if (mode == 2) {
+                } else if (mode == 3) {
+                    const float u = std::clamp((t - 2.0f) / 0.4f, 0.0f, 1.0f);
+                    root = HairQuatAxisAngle(Float3{ 0.0f, 1.0f, 0.0f }, static_cast<float>(kPi) * 0.5f * (1.0f - std::cos(static_cast<float>(kPi) * u)));
+                } else if (drop) {
                     const float fall = std::min(t, 0.30f), v = 9.81f * 0.30f, stop = std::clamp(t - 0.30f, 0.0f, v / 58.86f);
                     offset.y = -0.5f * 9.81f * fall * fall - (v * stop - 0.5f * 58.86f * stop * stop);
                 } else if (t < motionEnd) {
                     root = HairQuatAxisAngle(Float3{ 0.0f, 1.0f, 0.0f }, 40.0f * static_cast<float>(kPi) / 180.0f * std::sin(2.0f * static_cast<float>(kPi) * 3.0f * t));
                 }
+                const Float3 air = mode == 2 && t < motionEnd ? Float3{ windSpeed, 0.0f, 0.0f } : Float3{};
+                lastRoot = root;
+                if (mode == 3 && restOffsets.empty() && t >= 2.0f) {
+                    restOffsets = offsets(root);
+                    for (const Strand& g : guides) {
+                        std::vector<HairQuat> fr;
+                        for (const HairQuat& q : g.frames) fr.push_back(HairQuatMul(HairQuatConjugate(root), q));
+                        restFrames.push_back(fr);
+                    }
+                }
                 for (Strand& g : guides) {
                     rodcpu::Turn(g, root, offset);
-                    const FastStats st = Substep(g, s, f);
+                    const FastStats st = StudySubstep(g, s, f, air);
                     r.strain = std::max(r.strain, st.strain);
                     r.penetration = std::max(r.penetration, st.penetration);
                     r.leader = std::max(r.leader, st.leaderMove);
-                    if (k == 4) {
+                    if (k == g_substeps) {
                         for (std::size_t j = 2; j < g.x.size(); ++j) {
                             const float speed = Length(g.x[j] - g.previous[j]) / h;
                             meanSpeed += speed;
@@ -380,7 +490,16 @@ namespace {
             }
             meanSpeed /= static_cast<float>(count);
             deviation /= static_cast<float>(count);
+            if (mode == 3 && std::getenv("HAIR_S19B2_TRACE") && !restOffsets.empty() && frame % 6 == 5) {
+                const std::vector<Float3> now = offsets(lastRoot);
+                std::vector<float> moved;
+                for (std::size_t k = 0; k < now.size(); ++k) moved.push_back(Length(now[k] - restOffsets[k]));
+                std::printf("  t %.2f: moved p95 %.1f um, mean speed %.3f mm/s, fastest %.3f mm/s\n", frameEnd - 2.0f, p95(moved) * 1e6f, meanSpeed * 1e3f, fastest * 1e3f);
+            }
             r.deviation = std::max(r.deviation, deviation);
+            r.peakSpeed = std::max(r.peakSpeed, meanSpeed);
+            if (frameEnd <= motionEnd) r.fastestPeak = std::max(r.fastestPeak, fastest);
+            if (frameEnd > motionEnd && after.size() < 90u) after.push_back(meanSpeed);
             if (frameEnd > motionEnd) {
                 still = meanSpeed < 0.003f ? still + 1 : 0;
                 if (still == 30 && r.settle < 0.0f) r.settle = frameEnd - motionEnd - 0.5f;
@@ -391,6 +510,71 @@ namespace {
             r.sag = deviation;
             if (frameEnd > motionEnd + 2.0f) r.endSpeed = std::max(r.endSpeed, fastest);
             for (const Strand& g : guides) CHECK(Finite(g));
+        }
+        double st = 0.0, sy = 0.0, stt = 0.0, sty = 0.0;
+        int used = 0;
+        for (std::size_t k = 0; k < after.size(); ++k) {
+            if (after[k] <= 0.0f) continue;
+            const double t = static_cast<double>(k) / 60.0, y = std::log(static_cast<double>(after[k]));
+            st += t;
+            sy += y;
+            stt += t * t;
+            sty += t * y;
+            ++used;
+        }
+        const double slope = used >= 20 ? (used * sty - st * sy) / (used * stt - st * st) : 0.0;
+        r.decay = slope < 0.0 ? static_cast<float>(-1.0 / slope) : -1.0f;
+        if (mode == 3) {
+            const std::vector<Float3> end = offsets(lastRoot);
+            std::vector<float> before, after, moved;
+            for (std::size_t k = 0; k < end.size() && k < restOffsets.size(); ++k) {
+                before.push_back(Length(restOffsets[k]));
+                after.push_back(Length(end[k]));
+                moved.push_back(Length(end[k] - restOffsets[k]));
+            }
+            r.restBefore = p95(before);
+            r.restAfter = p95(after);
+            r.restMoved = p95(moved);
+            if (std::getenv("HAIR_S19B2_SHAPE")) {
+                // The guide that moved most: per point its move (um), its segment's strain and its frame's turn since the turn's start (deg).
+                std::size_t k = 0, worstStart = 0, worstGuide = 0;
+                float worst = 0.0f;
+                for (std::size_t gi = 0; gi < guides.size(); ++gi) {
+                    for (std::size_t j = 2; j < guides[gi].x.size(); ++j, ++k) {
+                        if (moved[k] > worst) {
+                            worst = moved[k];
+                            worstGuide = gi;
+                            worstStart = k - (j - 2);
+                        }
+                    }
+                }
+                const Strand& g = guides[worstGuide];
+                std::printf("  guide %zu (%zu points):", worstGuide, g.x.size());
+                for (std::size_t j = 2; j < g.x.size(); ++j) {
+                    const float strain = Length(g.x[j] - g.x[j - 1]) / Length(g.rest[j] - g.rest[j - 1]) - 1.0f;
+                    const HairQuat before = restFrames[worstGuide][j - 1];
+                    const HairQuat now = HairQuatMul(HairQuatConjugate(lastRoot), g.frames[j - 1]);
+                    const HairQuat d = HairQuatMul(now, HairQuatConjugate(before));
+                    const float angle = 2.0f * std::acos(std::min(1.0f, std::abs(d.w))) * 180.0f / static_cast<float>(kPi);
+                    std::printf(" [%zu %.0f %.1e %.2f]", j, moved[worstStart + j - 2] * 1e6f, strain, angle);
+                }
+                std::printf("\n");
+            }
+            if (const char* more = std::getenv("HAIR_S19B2_CONTINUE")) {
+                const int c = std::atoi(more);
+                RodSettings sc = s;
+                sc.substepSeconds = 1.0f / (60.0f * static_cast<float>(c));
+                for (int k = 0; k < 180 * c; ++k) {
+                    for (Strand& g : guides) {
+                        rodcpu::Turn(g, lastRoot, Float3{});
+                        StudySubstep(g, sc, f);
+                    }
+                }
+                const std::vector<Float3> later = offsets(lastRoot);
+                std::vector<float> m2;
+                for (std::size_t k = 0; k < later.size() && k < restOffsets.size(); ++k) m2.push_back(Length(later[k] - restOffsets[k]));
+                r.restContinued = p95(m2);
+            }
         }
         return r;
     }
@@ -404,12 +588,13 @@ namespace {
         s.headRadius = 0.0885f;
         s.neck = false;
         s.shapeCompliance = 0.01f;
+        s.substepSeconds = 1.0f / (60.0f * static_cast<float>(g_substeps));
         fastest = mean = 0.0f;
         int count = 0;
-        for (int k = 0; k < 4 * 240; ++k) {
+        for (int k = 0; k < 4 * 60 * g_substeps; ++k) {
             for (Strand& g : guides) {
-                Substep(g, s, f);
-                if (k < 3 * 240) continue;
+                StudySubstep(g, s, f);
+                if (k < 3 * 60 * g_substeps) continue;
                 for (std::size_t j = 2; j < g.x.size(); ++j) {
                     const float speed = Length(g.x[j] - g.previous[j]) / s.substepSeconds;
                     fastest = std::max(fastest, speed);
@@ -524,6 +709,7 @@ namespace {
         const char* name;
         bool fit = false, rodStiffness = false, ownBounds = false, rodBend = false;
         float maxShift = 0.25f;
+        bool folded = true; // step S18c: the fit for the folded rows (FastSettings::folded)
     };
     struct RestPrep {
         FastRestStats worst;
@@ -554,6 +740,7 @@ namespace {
             settings.bendCompliance = RodCompliancesOf(material).bendCompliance;
             settings.stiffenToBounds = mode.ownBounds;
             settings.maxShift = mode.maxShift;
+            settings.folded = mode.folded;
             FastRestStats stats;
             const auto start = std::chrono::steady_clock::now();
             SolveFastRest(g.rest, Float3{ 0.0f, -kRodBuildGravity, 0.0f }, g.normal, settings, g.stiffness, g.fastRest, stats);
@@ -571,6 +758,7 @@ namespace {
     // the groomed shape at the end (median, p95, largest; m) and the fastest point over the last 0.25 s (m/s).
     struct ReleaseResult {
         float median = 0.0f, p95 = 0.0f, largest = 0.0f, speed = 0.0f;
+        float up = 0.0f; // step S19b: the mean vertical offset (m)
     };
     ReleaseResult Release(std::vector<Strand> guides, const FastSettings& f, float seconds = 2.0f, HairQuat root = HairQuatIdentity())
     {
@@ -582,20 +770,27 @@ namespace {
         s.headRadius = g_headRadius;
         s.neck = false;
         s.shapeCompliance = g_shapeCompliance;
+        s.substepSeconds = 1.0f / (60.0f * static_cast<float>(g_substeps));
+        if (g_diag == 2) s.head = false;
+        if (g_diag == 3) s.damping = 0.0f;
         ReleaseResult r;
         const int steps = static_cast<int>(seconds / s.substepSeconds + 0.5f);
         for (int k = 0; k < steps; ++k) {
             for (Strand& g : guides) {
-                Substep(g, s, f);
-                if (k < steps - 60) continue;
+                StudySubstep(g, s, f);
+                if (k < steps - 15 * g_substeps) continue;
                 for (std::size_t j = 2; j < g.x.size(); ++j) r.speed = std::max(r.speed, Length(g.x[j] - g.previous[j]) / s.substepSeconds);
             }
         }
         std::vector<float> d;
         for (const Strand& g : guides) {
             CHECK(Finite(g));
-            for (std::size_t j = 2; j < g.x.size(); ++j) d.push_back(Length(g.x[j] - g.rigid[j]));
+            for (std::size_t j = 2; j < g.x.size(); ++j) {
+                d.push_back(Length(g.x[j] - g.rigid[j]));
+                r.up += g.x[j].y - g.rigid[j].y;
+            }
         }
+        r.up /= static_cast<float>(d.size());
         std::sort(d.begin(), d.end());
         r.median = d[d.size() / 2];
         r.p95 = d[std::min(d.size() - 1, static_cast<std::size_t>(0.95 * static_cast<double>(d.size())))];
@@ -715,6 +910,587 @@ namespace {
         g_headRadius = 0.0885f;
     }
 
+    // Study (HAIR_FAST_STUDY=7, step S18c): stretch folded into the direct solve, with fewer stretch passes, against S18b's (3 passes,
+    // not folded), at 4 and 2 substeps (HAIR_FAST_STUDY_SUBSTEPS: one count): the fit each variant needs, then rest, release, shake and drop.
+    void FoldStudy()
+    {
+        struct Variant {
+            const char* name;
+            FastSettings f;
+            int rodPasses = -1; // >= 0: the rod with that many stretch passes
+        };
+        std::vector<Variant> variants;
+        FastSettings v;
+        for (int passes : { 3, 2, 1, 0 }) {
+            static const char* names[4] = { "rod, 0 passes", "rod, 1 pass", "rod, 2 passes", "rod, 3 passes" };
+            variants.push_back({ names[passes], v, passes });
+        }
+        v.folded = false;
+        v.stretchPasses = 3;
+        variants.push_back({ "S18b (3 passes)", v });
+        v.stretchPasses = 0;
+        variants.push_back({ "no fold, 0 passes", v });
+        v.folded = true;
+        for (int passes : { 3, 2, 1, 0 }) {
+            v.stretchPasses = passes;
+            static const char* names[4] = { "fold, 0 passes", "fold, 1 pass", "fold, 2 passes", "fold, 3 passes" };
+            variants.push_back({ names[passes], v });
+        }
+        v.stretchPasses = 0;
+        v.collideFirst = true;
+        variants.push_back({ "fold, 0, collide first", v });
+        v.collideFirst = false;
+        v.lengthPass = false;
+        variants.push_back({ "fold, 0, clamp only", v });
+        v.lengthPass = true;
+        v.stretchPasses = 1;
+        v.lengthPass = false;
+        variants.push_back({ "fold, 1, clamp only", v });
+        v.lengthPass = true;
+        v.newton = 2;
+        variants.push_back({ "fold, 1, 2 solves", v });
+        v.stretchPasses = 0;
+        variants.push_back({ "fold, 0, 2 solves", v });
+        v.folded = false;
+        v.stretchPasses = 3;
+        variants.push_back({ "S18b, 2 solves", v });
+        v = FastSettings{};
+        v.stretchPasses = 1;
+        v.leaderDamping = 0.0f;
+        variants.push_back({ "fold, 1, leader s 0", v });
+        v.leaderDamping = 0.5f;
+        variants.push_back({ "fold, 1, leader s 0.5", v });
+        v.leaderDamping = HAIR_FAST_LEADER_DAMPING;
+        v.leaderKeepsVelocity = true;
+        variants.push_back({ "fold, 1, leader keeps v", v });
+        v = FastSettings{};
+        v.stretchPasses = 1;
+        v.leaderLast = true;
+        variants.push_back({ "fold, 1, leader last", v });
+        v.leaderLast = false;
+        v.frictionFirst = true;
+        variants.push_back({ "fold, 1, friction first", v });
+        v.frictionFirst = false;
+        v.collideFirst = true;
+        variants.push_back({ "fold, 1, collide first", v });
+        v = FastSettings{};
+        v.folded = false;
+        v.stretchPasses = 1;
+        variants.push_back({ "no fold, 1 pass", v });
+        v.stretchPasses = 2;
+        variants.push_back({ "no fold, 2 passes", v });
+        struct Groom {
+            const char* name;
+            ProceduralHairStyle style;
+            std::uint32_t points;
+            float amplitude, waves;
+            std::uint32_t seed;
+            float exit;
+        };
+        const Groom grooms[] = { { "straight", ProceduralHairStyle::Straight, 33, 0.0f, 0.0f, 11, 90.0f }, { "curly", ProceduralHairStyle::Curly, 65, 0.005f, 8.0f, 13, 90.0f },
+            { "combed", ProceduralHairStyle::Straight, 33, 0.0f, 0.0f, 14, 15.0f }, { "wstraight", ProceduralHairStyle::Straight, 0, 0.0f, 0.0f, 0, 0.0f },
+            { "wcurly", ProceduralHairStyle::Curly, 0, 0.0f, 0.0f, 0, 0.0f } };
+        const int count = std::getenv("HAIR_FAST_STUDY_GUIDES") ? std::atoi(std::getenv("HAIR_FAST_STUDY_GUIDES")) : 16;
+        const char* only = std::getenv("HAIR_FAST_STUDY_GROOM");
+        const char* onlyVariant = std::getenv("HAIR_FAST_STUDY_VARIANT");
+        const int substeps = std::getenv("HAIR_FAST_STUDY_SUBSTEPS") ? std::atoi(std::getenv("HAIR_FAST_STUDY_SUBSTEPS")) : 4;
+        g_substeps = substeps;
+        // Bend unchanged: static deflection over the rod's (default material) at 8 / 16 / 32 / 64 segments, and the CPU cost.
+        for (const Variant& variant : variants) {
+            if (onlyVariant && std::string(onlyVariant) != variant.name) continue;
+            if (variant.rodPasses >= 0) {
+                RodSettings s = Bare();
+                s.bendCompliance = 1.0e-6f;
+                s.gravity = Float3{ 0.0f, -9.81f, 0.0f };
+                s.stretchPasses = variant.rodPasses;
+                Strand strand = StraightStrand(32, 0.25);
+                const int timed = 20000;
+                const auto start = std::chrono::steady_clock::now();
+                for (int k2 = 0; k2 < timed; ++k2) rodcpu::Substep(strand, s, Float3{});
+                std::printf("fast S18c study: %-24s | CPU %.1f ns a point a substep (33 points)\n", variant.name,
+                    std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / (timed * 33.0));
+                continue;
+            }
+            std::printf("fast S18c study: %-24s deflection / rod:", variant.name);
+            const double k = RodCompliancesOf(GroomPhysicalMaterial{}).bendCompliance * 1.0e8;
+            for (int segments : { 8, 16, 32, 64 }) {
+                const Deflection fast = FastDeflection(segments, variant.f, false, substeps, k);
+                const Deflection rod = FastDeflection(segments, variant.f, true, substeps, k);
+                std::printf(" %.3f (%.3f)", fast.ratio / rod.ratio, fast.creep);
+            }
+            RodSettings s = Bare();
+            s.bendCompliance = 1.0e-6f;
+            s.gravity = Float3{ 0.0f, -9.81f, 0.0f };
+            Strand strand = StraightStrand(32, 0.25);
+            const int timed = 20000;
+            const auto start = std::chrono::steady_clock::now();
+            for (int k2 = 0; k2 < timed; ++k2) Substep(strand, s, variant.f);
+            std::printf(" | CPU %.1f ns a point a substep (33 points)\n", std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / (timed * 33.0));
+        }
+        for (const Groom& groom : grooms) {
+            if (only && std::string(only) != groom.name) continue;
+            g_headRadius = 0.0885f;
+            const std::vector<Strand> base = groom.points == 0u ? ModelGuides(groom.style == ProceduralHairStyle::Straight, count, g_headRadius)
+                                                                : StressGuides(groom.style, groom.points, groom.amplitude, groom.waves, groom.seed, count, groom.exit);
+            if (base.empty()) continue;
+            std::printf("fast S18c study: %s, %zu guides, %d substeps | rest: fastest / mean mm/s | release (pull 0.01): p95 / max mm, speed mm/s | shake, "
+                        "drop: strain %%, inside mm, length move mm, peak dev mm, settle s, end dev mm, end speed mm/s\n", groom.name, base.size(), substeps);
+            for (const Variant& variant : variants) {
+                if (onlyVariant && std::string(onlyVariant) != variant.name) continue;
+                std::vector<Strand> guides = base;
+                RestMode mode{ "fit, own bounds", true, false, true };
+                mode.folded = variant.f.folded;
+                PrepareRest(guides, mode);
+                g_rodPasses = variant.rodPasses;
+                if (g_rodPasses >= 0) {
+                    const GroomPhysicalMaterial material;
+                    for (Strand& g : guides) {
+                        RodInverseSettings settings;
+                        settings.stiffenToBounds = true;
+                        settings.compliances = RodCompliancesOf(material);
+                        settings.staticFriction = material.staticFriction;
+                        RodInverseStats stats;
+                        g.stiffness.assign(g.rest.size(), 1.0f);
+                        SolveGuideRestState(g.rest, g.normal, {}, settings, g.stiffness, g.rod, stats);
+                    }
+                }
+                g_shapeCompliance = std::getenv("HAIR_FAST_STUDY_PULL") ? static_cast<float>(std::atof(std::getenv("HAIR_FAST_STUDY_PULL"))) : 0.01f;
+                g_diag = std::getenv("HAIR_FAST_STUDY_DIAG") ? std::atoi(std::getenv("HAIR_FAST_STUDY_DIAG")) : 0;
+                if (std::getenv("HAIR_FAST_STUDY_TRACE") && variant.rodPasses < 0) {
+                    // (diagnosis) one substep from the groomed shape at rest: the largest distance from it after each stage, over the guides
+                    RodSettings s;
+                    s.headRadius = g_headRadius;
+                    s.neck = false;
+                    s.shapeCompliance = g_shapeCompliance;
+                    s.substepSeconds = 1.0f / (60.0f * static_cast<float>(g_substeps));
+                    float stages[4] = {};
+                    for (Strand g : guides) {
+                        g.x = g.previous = g.rigid;
+                        auto worst = [&](int k) {
+                            for (std::size_t j = 2; j < g.x.size(); ++j) stages[k] = std::max(stages[k], Length(g.x[j] - g.rigid[j]));
+                        };
+                        rodcpu::SubstepIntegrate(g, s, Float3{});
+                        worst(0);
+                        g.x = g.rigid;
+                        g.previous = g.rigid;
+                        SubstepStart(g, s, variant.f);
+                        worst(1);
+                        for (int pass = 0; pass < StretchPasses(variant.f); ++pass) SubstepPass(g, s, variant.f, pass);
+                        worst(2);
+                        SubstepEnd(g, s, variant.f);
+                        worst(3);
+                    }
+                    std::printf("  %-24s trace um: integrate %.2f, start (integrate, pull, bend) %.3f, passes %.3f, end %.3f\n", variant.name, stages[0] * 1e6f,
+                        stages[1] * 1e6f, stages[2] * 1e6f, stages[3] * 1e6f);
+                }
+                float fastest, mean;
+                RestSpeeds(guides, variant.f, fastest, mean);
+                float restGap, creep, holdSpeed, liftSpeed;
+                if (&groom == &grooms[0] && variant.rodPasses < 0) {
+                    const float gap = Drape(0.12f, restGap, creep, holdSpeed, liftSpeed, variant.f);
+                    std::printf("  %-24s drape: rest gap %.3f mm, creep %.3f mm, fastest %.2f mm/s; lifted 12 cm %.1f mm off\n", variant.name, restGap * 1000.0f,
+                        creep * 1000.0f, holdSpeed * 1000.0f, gap * 1000.0f);
+                }
+                const ReleaseResult rel = Release(guides, variant.f, std::getenv("HAIR_FAST_STUDY_RELEASE_SECONDS") ? static_cast<float>(std::atof(std::getenv("HAIR_FAST_STUDY_RELEASE_SECONDS"))) : 2.0f);
+                const MotionResult shake = RunMotion(guides, false, variant.f);
+                const MotionResult drop = RunMotion(guides, true, variant.f);
+                std::printf("  %-24s | %6.2f %6.3f | %6.3f %6.3f %6.2f | %6.3f %5.2f %5.1f %6.1f %5.2f %6.2f %6.2f | %6.3f %5.2f %5.1f %6.1f %5.2f %6.2f %6.2f\n",
+                    variant.name, fastest * 1000.0f, mean * 1000.0f, rel.p95 * 1000.0f, rel.largest * 1000.0f, rel.speed * 1000.0f, 100.0f * shake.strain,
+                    shake.penetration * 1000.0f, shake.leader * 1000.0f, shake.deviation * 1000.0f, shake.settle, shake.sag * 1000.0f, shake.endSpeed * 1000.0f,
+                    100.0f * drop.strain, drop.penetration * 1000.0f, drop.leader * 1000.0f, drop.deviation * 1000.0f, drop.settle, drop.sag * 1000.0f,
+                    drop.endSpeed * 1000.0f);
+                std::fflush(stdout);
+            }
+        }
+        g_diag = 0;
+        g_rodPasses = -1;
+        g_substeps = 4;
+        g_shapeCompliance = 0.01f;
+        g_headRadius = 0.0885f;
+    }
+
+    // Study (HAIR_FAST_STUDY=8, step S19b): the bend solve at large h. Part A: one substep from the groomed shape at rest (integrate and the
+    // bend solve only: no pull, head or passes), the largest and mean distance from it and the mean vertical move, against substeps a frame
+    // and solves a substep.
+    void MotionStudy();
+    void RodLargeStepStudy();
+    void LargeStepStudy()
+    {
+        if (std::getenv("HAIR_S19B_PART") && std::string(std::getenv("HAIR_S19B_PART")) == "D") {
+            MotionStudy();
+            return;
+        }
+        if (std::getenv("HAIR_S19B_PART") && std::string(std::getenv("HAIR_S19B_PART")) == "F") {
+            RodLargeStepStudy();
+            return;
+        }
+        if (std::getenv("HAIR_S19B_PART") && std::string(std::getenv("HAIR_S19B_PART")) == "E") {
+            // Part E: the rod's release against substeps (its rest state, pull 0.005; variants by name).
+            const int n = std::getenv("HAIR_FAST_STUDY_GUIDES") ? std::atoi(std::getenv("HAIR_FAST_STUDY_GUIDES")) : 16;
+            struct Groom {
+                const char* name;
+                ProceduralHairStyle style;
+                std::uint32_t points;
+                float amplitude, waves;
+                std::uint32_t seed;
+            };
+            const Groom grooms[] = { { "straight", ProceduralHairStyle::Straight, 33, 0.0f, 0.0f, 11 }, { "curly", ProceduralHairStyle::Curly, 65, 0.005f, 8.0f, 13 } };
+            for (const Groom& groom : grooms) {
+                std::vector<Strand> rodGuides = StressGuides(groom.style, groom.points, groom.amplitude, groom.waves, groom.seed, n);
+                for (Strand& g : rodGuides) {
+                    const GroomPhysicalMaterial material;
+                    RodInverseSettings settings;
+                    settings.stiffenToBounds = true;
+                    settings.compliances = RodCompliancesOf(material);
+                    settings.staticFriction = material.staticFriction;
+                    RodInverseStats stats;
+                    g.stiffness.assign(g.rest.size(), 1.0f);
+                    SolveGuideRestState(g.rest, g.normal, {}, settings, g.stiffness, g.rod, stats);
+                    std::printf("fast S19b study E: rod %s inverse: force residual %.3g, torque %.3g, shift %.3f, twist %.3f, bounds active %d, iterations %d, stiffest %.1f\n",
+                        groom.name, stats.forceResidual, stats.torqueResidual, stats.largestShift, stats.largestTwist, stats.boundsActive, stats.iterations,
+                        *std::max_element(g.stiffness.begin(), g.stiffness.end()));
+                }
+                for (const char* name : { "default", "pull outside", "pull 0", "theta" }) {
+                    const std::string vn = name;
+                    g_rodPasses = 3;
+                    g_rodPullInSolve = vn != "pull outside";
+                    g_rodTheta = vn == "theta";
+                    g_shapeCompliance = vn == "pull 0" ? 0.0f : 0.01f;
+                    for (int substeps : { 2, 4 }) {
+                        g_substeps = substeps;
+                        const ReleaseResult rel = Release(rodGuides, FastSettings{}, 4.0f);
+                        std::printf("fast S19b study E: rod %-8s %-14s %2d substeps: release p95 %.1f um, max %.1f, mean up %.1f, speed %.2f mm/s\n", groom.name, name,
+                            substeps, rel.p95 * 1e6f, rel.largest * 1e6f, rel.up * 1e6f, rel.speed * 1e3f);
+                        std::fflush(stdout);
+                    }
+                }
+            }
+            g_rodPasses = -1;
+            g_rodPullInSolve = true;
+            g_rodTheta = false;
+            g_shapeCompliance = 0.01f;
+            g_diag = 0;
+            g_substeps = 4;
+            return;
+        }
+        const int count = std::getenv("HAIR_FAST_STUDY_GUIDES") ? std::atoi(std::getenv("HAIR_FAST_STUDY_GUIDES")) : 16;
+        const bool folded = !std::getenv("HAIR_S19B_NOFOLD");
+        std::vector<Strand> guides = StressGuides(ProceduralHairStyle::Curly, 65, 0.005f, 8.0f, 13, count);
+        RestMode mode{ "fit, own bounds", true, false, true };
+        mode.folded = folded;
+        PrepareRest(guides, mode);
+        for (int substeps : { 1, 2, 4, 8, 16 }) {
+            for (int solves : { 1, 4 }) {
+                FastSettings f;
+                f.newton = solves;
+                f.folded = folded;
+                f.inertial = f.pullInSolve = f.theta = false; // (S18's: one substep from the groom)
+                RodSettings s;
+                s.head = false;
+                s.neck = false;
+                s.shapeCompliance = 0.0f;
+                s.substepSeconds = 1.0f / (60.0f * static_cast<float>(substeps));
+                float largest = 0.0f, mean = 0.0f, up = 0.0f;
+                int points = 0;
+                for (Strand g : guides) {
+                    g.x = g.previous = g.rigid;
+                    SubstepStart(g, s, f);
+                    for (std::size_t j = 2; j < g.x.size(); ++j) {
+                        const Float3 d = g.x[j] - g.rigid[j];
+                        largest = std::max(largest, Length(d));
+                        mean += Length(d);
+                        up += d.y;
+                        ++points;
+                    }
+                }
+                std::printf("fast S19b study A: %2d substeps, %d solves: one substep from the groom: largest %.3f um, mean %.3f um, mean up %.3f um\n", substeps,
+                    solves, largest * 1e6f, mean / points * 1e6f, up / points * 1e6f);
+            }
+        }
+        // Part C: the release (still head), its end state against the groom: p95 and mean up, at substeps and variants.
+        struct Variant {
+            const char* name;
+            FastSettings f;
+            float pull;
+            int diag;
+        };
+        FastSettings s18;
+        s18.inertial = s18.pullInSolve = s18.theta = false;
+        std::vector<Variant> variants;
+        variants.push_back({ "default", FastSettings{}, 0.01f, 0 });
+        variants.push_back({ "S18", s18, 0.01f, 0 });
+        FastSettings v;
+        v.inertial = false;
+        variants.push_back({ "no inertial", v, 0.01f, 0 });
+        v = FastSettings{};
+        v.pullInSolve = false;
+        variants.push_back({ "no pull in solve", v, 0.01f, 0 });
+        v = FastSettings{};
+        v.theta = false;
+        variants.push_back({ "no theta", v, 0.01f, 0 });
+        variants.push_back({ "pull 0", FastSettings{}, 0.0f, 0 });
+        variants.push_back({ "S18, pull 0", s18, 0.0f, 0 });
+        variants.push_back({ "no head", FastSettings{}, 0.01f, 2 });
+        const char* onlyVariant = std::getenv("HAIR_FAST_STUDY_VARIANT");
+        const float seconds = std::getenv("HAIR_FAST_STUDY_RELEASE_SECONDS") ? static_cast<float>(std::atof(std::getenv("HAIR_FAST_STUDY_RELEASE_SECONDS"))) : 4.0f;
+        for (const Variant& variant : variants) {
+            if (onlyVariant && std::string(onlyVariant) != variant.name) continue;
+            for (int substeps : { 1, 2, 4, 8, 16 }) {
+                g_substeps = substeps;
+                g_shapeCompliance = variant.pull;
+                g_diag = variant.diag;
+                const ReleaseResult rel = Release(guides, variant.f, seconds);
+                std::printf("fast S19b study C: %-22s %2d substeps: release p95 %.1f um, max %.1f, mean up %.1f, speed %.2f mm/s\n", variant.name, substeps,
+                    rel.p95 * 1e6f, rel.largest * 1e6f, rel.up * 1e6f, rel.speed * 1e3f);
+                std::fflush(stdout);
+            }
+        }
+        g_substeps = 4;
+        g_shapeCompliance = 0.01f;
+        g_diag = 0;
+    }
+
+    // Step S19b, part D: motion at 4 and 2 substeps by variant (HAIR_FAST_STUDY_VARIANT: one), the stress grooms (HAIR_FAST_STUDY_GROOM: one):
+    // release, and for shake_hard, drop and a gust the after-motion decay, peak mean speed, peak deviation, settle, strain and penetration.
+    void MotionStudy()
+    {
+        struct Variant {
+            const char* name;
+            FastSettings f;
+        };
+        FastSettings s18;
+        s18.inertial = s18.pullInSolve = s18.theta = false;
+        std::vector<Variant> variants;
+        variants.push_back({ "default", FastSettings{} });
+        variants.push_back({ "S18", s18 });
+        FastSettings v;
+        v.theta = false;
+        variants.push_back({ "no theta", v });
+        v = FastSettings{};
+        v.inertial = false;
+        variants.push_back({ "no inertial", v });
+        v = FastSettings{};
+        v.pullInSolve = false;
+        variants.push_back({ "no pull in solve", v });
+        // The rod (rodcpu::Substep, its rest state, pull 0.005; by name: "rod" variants): its defaults (the pull in the solve), the pull outside
+        // it (before S19b), the theta step (rod_theta).
+        variants.push_back({ "rod", FastSettings{} });
+        variants.push_back({ "rod, pull outside", FastSettings{} });
+        variants.push_back({ "rod theta", FastSettings{} });
+        // Diagnostics: what damps (g_drag, g_shapeCompliance by name below).
+        variants.push_back({ "drag 0, pull 0", FastSettings{} });
+        variants.push_back({ "rod, drag 0, pull 0", FastSettings{} });
+        struct Groom {
+            const char* name;
+            ProceduralHairStyle style;
+            std::uint32_t points;
+            float amplitude, waves;
+            std::uint32_t seed;
+        };
+        const Groom grooms[] = { { "straight", ProceduralHairStyle::Straight, 33, 0.0f, 0.0f, 11 }, { "wavy", ProceduralHairStyle::Wavy, 33, 0.006f, 5.0f, 12 },
+            { "curly", ProceduralHairStyle::Curly, 65, 0.005f, 8.0f, 13 } };
+        const int count = std::getenv("HAIR_FAST_STUDY_GUIDES") ? std::atoi(std::getenv("HAIR_FAST_STUDY_GUIDES")) : 16;
+        const char* only = std::getenv("HAIR_FAST_STUDY_GROOM");
+        const char* onlyVariant = std::getenv("HAIR_FAST_STUDY_VARIANT");
+        std::printf("fast S19b study D: groom variant substeps | release p95 um, mean up um | shake, drop, gust: decay s, peak speed mm/s, peak dev mm, settle s, strain %%, inside mm\n");
+        for (const Groom& groom : grooms) {
+            if (only && std::string(only) != groom.name) continue;
+            std::vector<Strand> base = StressGuides(groom.style, groom.points, groom.amplitude, groom.waves, groom.seed, count);
+            RestMode mode{ "fit, own bounds", true, false, true };
+            PrepareRest(base, mode);
+            std::vector<Strand> baseRod = base;
+            for (Strand& g : baseRod) {
+                const GroomPhysicalMaterial material;
+                RodInverseSettings settings;
+                settings.stiffenToBounds = true;
+                settings.compliances = RodCompliancesOf(material);
+                settings.staticFriction = material.staticFriction;
+                RodInverseStats stats;
+                std::vector<float> stiffness(g.rest.size(), 1.0f);
+                SolveGuideRestState(g.rest, g.normal, {}, settings, stiffness, g.rod, stats);
+                g.stiffness = stiffness;
+            }
+            for (const Variant& variant : variants) {
+                if (onlyVariant && std::string(onlyVariant) != variant.name) continue;
+                const std::string vn = variant.name;
+                const bool rod = vn.rfind("rod", 0) == 0;
+                g_rodPasses = rod ? 3 : -1;
+                g_rodPullInSolve = vn.find("pull outside") == std::string::npos;
+                g_rodTheta = vn.rfind("rod theta", 0) == 0;
+                const std::vector<Strand>& guides = rod ? baseRod : base;
+                g_drag = vn.find("drag 0") != std::string::npos ? 0.0f : -1.0f;
+                g_shapeCompliance = vn.find("pull 0") != std::string::npos ? 0.0f : 0.01f;
+                for (int substeps : { 4, 2 }) {
+                    g_substeps = substeps;
+                    const FastSettings fs = variant.f;
+                    const ReleaseResult rel = Release(guides, fs, 3.0f);
+                    std::printf("fast S19b study D: %-8s %-24s %d | %6.1f %6.1f", groom.name, variant.name, substeps, rel.p95 * 1e6f, rel.up * 1e6f);
+                    for (int m = 0; m < 3; ++m) {
+                        const MotionResult r = RunMotionMode(guides, m, fs);
+                        std::printf(" | %5.3f %6.1f %6.2f %5.2f %5.2f %5.2f", r.decay, r.peakSpeed * 1e3f, r.deviation * 1e3f, r.settle, 100.0f * r.strain, r.penetration * 1e3f);
+                    }
+                    std::printf("\n");
+                    std::fflush(stdout);
+                }
+            }
+        }
+        g_substeps = 4;
+        g_rodPasses = -1;
+        g_rodPullInSolve = true;
+        g_rodTheta = false;
+        g_drag = -1.0f;
+        g_shapeCompliance = 0.01f;
+    }
+
+    // Study (HAIR_FAST_STUDY=9, step S19c): contacts in the direct solve (FastSettings::contactSolve) with 3, 1 and 0 stretch passes, at 4 and 2
+    // substeps (HAIR_FAST_STUDY_SUBSTEPS: one count): the drape (rest gap, creep, fastest point, lifted 12 cm), rest on the head (fastest / mean
+    // point speed), release, and shake / drop / gust (decay s, peak mean speed, peak deviation, settle, strain, inside).
+    void ContactStudy()
+    {
+        struct Variant {
+            const char* name;
+            FastSettings f;
+        };
+        std::vector<Variant> variants;
+        for (int passes : { 3, 1, 0 }) {
+            for (int contact : { 0, 1, 2 }) {
+                FastSettings v;
+                v.stretchPasses = passes;
+                v.contactSolve = contact > 0;
+                v.contactRelease = contact > 1;
+                static const char* names[3][3] = { { "0 passes", "0 passes, contact held", "0 passes, contact" },
+                    { "1 pass", "1 pass, contact held", "1 pass, contact" }, { "3 passes", "3 passes, contact held", "3 passes, contact" } };
+                variants.push_back({ names[passes == 3 ? 2 : passes][contact], v });
+            }
+        }
+        struct Groom {
+            const char* name;
+            ProceduralHairStyle style;
+            std::uint32_t points;
+            float amplitude, waves;
+            std::uint32_t seed;
+        };
+        const Groom grooms[] = { { "straight", ProceduralHairStyle::Straight, 33, 0.0f, 0.0f, 11 }, { "wavy", ProceduralHairStyle::Wavy, 33, 0.006f, 5.0f, 12 },
+            { "curly", ProceduralHairStyle::Curly, 65, 0.005f, 8.0f, 13 } };
+        const int count = std::getenv("HAIR_FAST_STUDY_GUIDES") ? std::atoi(std::getenv("HAIR_FAST_STUDY_GUIDES")) : 16;
+        const char* only = std::getenv("HAIR_FAST_STUDY_GROOM");
+        const char* onlyVariant = std::getenv("HAIR_FAST_STUDY_VARIANT");
+        const std::vector<int> substepCounts = std::getenv("HAIR_FAST_STUDY_SUBSTEPS") ? std::vector<int>{ std::atoi(std::getenv("HAIR_FAST_STUDY_SUBSTEPS")) }
+                                                                                       : std::vector<int>{ 4, 2 };
+        const bool motion = !std::getenv("HAIR_S19C_NO_MOTION");
+        std::printf("fast S19c study: drape | variant substeps: rest gap mm, creep mm, fastest mm/s, lifted 12 cm gap mm\n");
+        for (int substeps : substepCounts) {
+            g_substeps = substeps;
+            for (const Variant& variant : variants) {
+                if (onlyVariant && (";" + std::string(onlyVariant) + ";").find(";" + std::string(variant.name) + ";") == std::string::npos) continue;
+                float restGap, creep, holdSpeed, liftSpeed;
+                g_fastContactSolves = g_fastContactResolves = 0;
+                const float gap = Drape(0.12f, restGap, creep, holdSpeed, liftSpeed, variant.f);
+                std::printf("fast S19c study: drape | %-30s %d: %7.3f %7.3f %7.2f %6.1f | %lld %lld\n", variant.name, substeps, restGap * 1e3f, creep * 1e3f, holdSpeed * 1e3f,
+                    gap * 1e3f, g_fastContactSolves, g_fastContactResolves);
+                std::fflush(stdout);
+            }
+        }
+        if (std::getenv("HAIR_S19C_DRAPE_ONLY")) {
+            g_substeps = 4;
+            return;
+        }
+        std::printf("fast S19c study: groom variant substeps | rest fastest / mean mm/s | release p95 um | shake, drop, gust: decay s, peak speed mm/s, peak dev mm, "
+                    "settle s, strain %%, inside mm\n");
+        for (const Groom& groom : grooms) {
+            if (only && std::string(only) != groom.name) continue;
+            std::vector<Strand> base = StressGuides(groom.style, groom.points, groom.amplitude, groom.waves, groom.seed, count);
+            RestMode mode{ "fit, own bounds", true, false, true };
+            PrepareRest(base, mode);
+            for (int substeps : substepCounts) {
+                g_substeps = substeps;
+                for (const Variant& variant : variants) {
+                    if (onlyVariant && (";" + std::string(onlyVariant) + ";").find(";" + std::string(variant.name) + ";") == std::string::npos) continue;
+                    float fastest, mean;
+                    g_fastContactSolves = g_fastContactResolves = 0;
+                    RestSpeeds(base, variant.f, fastest, mean);
+                    const ReleaseResult rel = Release(base, variant.f, 3.0f);
+                    std::printf("fast S19c study: %-8s %-30s %d | %6.3f %6.3f | %6.1f", groom.name, variant.name, substeps, fastest * 1e3f, mean * 1e3f, rel.p95 * 1e6f);
+                    for (int m = 0; m < 3 && motion; ++m) {
+                        const MotionResult r = RunMotionMode(base, m, variant.f);
+                        std::printf(" | %5.3f %6.1f %6.2f %5.2f %5.2f %5.2f %6.2f", r.decay, r.peakSpeed * 1e3f, r.deviation * 1e3f, r.settle, 100.0f * r.strain, r.penetration * 1e3f,
+                            r.fastestPeak);
+                    }
+                    std::printf(" | solves held %lld, second %lld", g_fastContactSolves, g_fastContactResolves);
+                    std::printf("\n");
+                    std::fflush(stdout);
+                }
+            }
+        }
+        g_substeps = 4;
+    }
+
+    // Step S19b2, part F: the rod with the theta step at substeps (HAIR_S19B2_SUBSTEPS, default "4 2") and tweaks (HAIR_S19B2_TWEAKS, ';'-separated,
+    // RodTweak's names; "-" none), the stress grooms (HAIR_FAST_STUDY_GROOM: one): shake, drop, gust (decay s, peak mean speed mm/s, peak
+    // deviation mm) and the turn (rest offset p95 before / after, the move between, um).
+    void RodLargeStepStudy()
+    {
+        struct Groom {
+            const char* name;
+            ProceduralHairStyle style;
+            std::uint32_t points;
+            float amplitude, waves;
+            std::uint32_t seed;
+        };
+        const Groom grooms[] = { { "straight", ProceduralHairStyle::Straight, 33, 0.0f, 0.0f, 11 }, { "wavy", ProceduralHairStyle::Wavy, 33, 0.006f, 5.0f, 12 },
+            { "curly", ProceduralHairStyle::Curly, 65, 0.005f, 8.0f, 13 } };
+        const int count = std::getenv("HAIR_FAST_STUDY_GUIDES") ? std::atoi(std::getenv("HAIR_FAST_STUDY_GUIDES")) : 16;
+        const char* only = std::getenv("HAIR_FAST_STUDY_GROOM");
+        const std::string tweaks = std::getenv("HAIR_S19B2_TWEAKS") ? std::getenv("HAIR_S19B2_TWEAKS") : "-";
+        const std::string substepList = std::getenv("HAIR_S19B2_SUBSTEPS") ? std::getenv("HAIR_S19B2_SUBSTEPS") : "4 2";
+        const bool theta = !std::getenv("HAIR_S19B2_NO_THETA");
+        std::printf("fast S19b2 study F: groom tweak substeps | shake, drop, gust: decay s, peak speed mm/s, peak dev mm | turn: rest p95 before, after, moved um, decay s\n");
+        for (const Groom& groom : grooms) {
+            if (only && std::string(only) != groom.name) continue;
+            std::vector<Strand> guides = StressGuides(groom.style, groom.points, groom.amplitude, groom.waves, groom.seed, count);
+            for (Strand& g : guides) {
+                const GroomPhysicalMaterial material;
+                RodInverseSettings settings;
+                settings.stiffenToBounds = true;
+                settings.compliances = RodCompliancesOf(material);
+                settings.staticFriction = material.staticFriction;
+                RodInverseStats stats;
+                g.stiffness.assign(g.rest.size(), 1.0f);
+                SolveGuideRestState(g.rest, g.normal, {}, settings, g.stiffness, g.rod, stats);
+            }
+            std::size_t start = 0;
+            while (start <= tweaks.size()) {
+                const std::size_t stop = std::min(tweaks.find(';', start), tweaks.size());
+                g_rodTweak = tweaks.substr(start, stop - start);
+                start = stop + 1;
+                g_rodPasses = 3;
+                g_rodPullInSolve = g_rodTweak.find("pulloutside") == std::string::npos;
+                g_rodTheta = theta;
+                g_shapeCompliance = 0.01f;
+                std::size_t at = 0;
+                while (at < substepList.size()) {
+                    const int substeps = std::atoi(substepList.c_str() + at);
+                    at = std::min(substepList.find(' ', at), substepList.size()) + 1;
+                    if (substeps <= 0) continue;
+                    g_substeps = substeps;
+                    std::printf("fast S19b2 study F: %-8s %-16s %2d", groom.name, g_rodTweak.c_str(), substeps);
+                    for (int m = 0; m < 4; ++m) {
+                        const MotionResult r = RunMotionMode(guides, m, FastSettings{});
+                        if (m < 3) std::printf(" | %5.3f %6.1f %6.2f", r.decay, r.peakSpeed * 1e3f, r.deviation * 1e3f);
+                        else std::printf(" | %6.1f %6.1f %6.1f %5.3f %6.1f", r.restBefore * 1e6f, r.restAfter * 1e6f, r.restMoved * 1e6f, r.decay, r.restContinued * 1e6f);
+                    }
+                    std::printf("\n");
+                    std::fflush(stdout);
+                }
+            }
+        }
+        g_rodTweak.clear();
+        g_substeps = 4;
+        g_rodPasses = -1;
+        g_rodTheta = false;
+        g_shapeCompliance = 0.01f;
+    }
+
     // --------------------------------------------------------------------------------------------------------------
     // The checks.
 
@@ -793,7 +1569,7 @@ namespace {
 
     // A limp strand of `points` points lying across a slope of `degrees` (a 2 m sphere), its root points across the slope and its
     // free points on the surface: how far its tip slides in `seconds` from rest (HairRodContactTests.cpp's slope, every free point).
-    float SlopeSlide(float degrees, int points, float staticFriction, float kineticFriction, float seconds)
+    float SlopeSlide(float degrees, int points, float staticFriction, float kineticFriction, float seconds, const FastSettings& f = FastSettings{})
     {
         const float theta = degrees * static_cast<float>(kPi) / 180.0f;
         const Float3 normal{ std::sin(theta), std::cos(theta), 0.0f };
@@ -812,7 +1588,7 @@ namespace {
             strand.x[j] = strand.previous[j] = strand.rest[j] = strand.rigid[j] = center + HairSfNormalize(strand.x[j] - center, normal) * (radius + s.margin);
         }
         const int steps = static_cast<int>(seconds / s.substepSeconds + 0.5f);
-        for (int k = 0; k < steps; ++k) Substep(strand, s);
+        for (int k = 0; k < steps; ++k) Substep(strand, s, f);
         return Length(strand.x.back() - strand.rest.back());
     }
 
@@ -835,6 +1611,13 @@ namespace {
             CHECK(SlopeSlide(onset + 1.0f, points, mu, muKinetic, 0.5f) > 1.0e-3f);
             CHECK(first > 0.0f && std::abs(first - onset) <= 1.0f);
             CHECK(control > SlopeSlide(onset + 3.0f, points, mu, muKinetic, 0.5f));
+            // Step S19c: with the contacts in the solve (fast_contact_solve) the slip begins at the same slope.
+            FastSettings contact;
+            contact.contactSolve = true;
+            const float heldBelow = SlopeSlide(onset - 1.0f, points, mu, muKinetic, 0.5f, contact), slidAbove = SlopeSlide(onset + 1.0f, points, mu, muKinetic, 0.5f, contact);
+            std::printf("  with fast_contact_solve: %.2e m at %.1f degrees, %.2e m at %.1f\n", heldBelow, onset - 1.0f, slidAbove, onset + 1.0f);
+            CHECK(heldBelow < 1.0e-5f);
+            CHECK(slidAbove > 1.0e-3f);
         }
     }
 
@@ -845,14 +1628,25 @@ namespace {
     {
         Strand strand = LineStrand(Float3{ 0.0f, 0.3f, 0.0f }, Float3{ 1.0f, 0.0f, 0.0f }, 16, 0.01f);
         RodSettings s = Bare();
+        s.substepSeconds = 1.0f / (60.0f * static_cast<float>(g_substeps)); // (step S19c's study: 2 substeps too)
         const float radius = 0.03f;
         const Float3 axis{ 0.08f, 0.3f - radius - s.margin - 1.0e-3f, 0.0f };
         s.extra.push_back({ axis - Float3{ 0.0f, 0.0f, 0.1f }, axis + Float3{ 0.0f, 0.0f, 0.1f }, radius });
         const float h = s.substepSeconds;
         std::vector<Float3> held;
         for (int k = 0; k < static_cast<int>(2.0f / h); ++k) {
-            Substep(strand, s, f);
+            const FastStats st = Substep(strand, s, f);
             if (k == static_cast<int>(1.5f / h)) held = strand.x;
+            if (std::getenv("HAIR_FAST_DRAPE_TRACE") && k >= static_cast<int>(2.0f / h) - 12) {
+                std::size_t at = 0;
+                float fast = 0.0f;
+                for (std::size_t j = 2; j < strand.x.size(); ++j) {
+                    const float v = Length(strand.x[j] - strand.previous[j]) / h;
+                    if (v > fast) fast = v, at = j;
+                }
+                std::printf("  drape k %d: fastest %.2f mm/s at %zu (gap %.3f mm), strain before leader %.2e, leader move %.3f um, inside %.3f um\n", k,
+                    fast * 1000.0f, at, rodcpu::NearestGap(strand, strand.x[at], s) * 1000.0f, st.strainBeforeLeader, st.leaderMove * 1.0e6f, st.penetration * 1.0e6f);
+            }
         }
         restGap = 1.0e6f;
         creep = holdSpeed = 0.0f;
@@ -957,6 +1751,21 @@ namespace {
         CHECK(creep < 1.0e-3f);   // and holds there
         CHECK(holdSpeed < 5.0e-3f); // still (the length pass after the last collision kept it at 7-10 mm/s)
         CHECK(gap12 > 5.0e-3f);   // lifted clear, it comes off
+        // Step S19c: with one stretch pass the drape held still only with the contacts in the solve (without: 20 mm/s at 4 substeps, 30 at 2), and
+        // with them it still comes off; also at 2 substeps (where three passes without them left it at 7 mm/s).
+        FastSettings contact;
+        contact.contactSolve = true;
+        contact.stretchPasses = 1;
+        for (int substeps : { 4, 2 }) {
+            g_substeps = substeps;
+            float contactSpeed;
+            const float lifted = Drape(0.12f, restGap, creep, holdSpeed, contactSpeed, contact);
+            std::printf("fast S19c: drape, one stretch pass, contacts in the solve, %d substeps: lowest gap at rest %.3f mm, moved %.3f mm, fastest %.2f mm/s; "
+                        "lifted 12 cm: %.1f mm\n", substeps, restGap * 1000.0f, creep * 1000.0f, holdSpeed * 1000.0f, lifted * 1000.0f);
+            CHECK(restGap < 1.0e-4f && creep < 1.0e-3f && holdSpeed < 5.0e-3f);
+            CHECK(lifted > 5.0e-3f);
+        }
+        g_substeps = 4;
     }
 
     // --------------------------------------------------------------------------------------------------------------------
@@ -1459,6 +2268,18 @@ int RunHairFastTests()
         }
         if (study == 6) {
             ReleaseStudy();
+            return g_failures;
+        }
+        if (study == 7) {
+            FoldStudy();
+            return g_failures;
+        }
+        if (study == 8) {
+            LargeStepStudy();
+            return g_failures;
+        }
+        if (study == 9) {
+            ContactStudy();
             return g_failures;
         }
 

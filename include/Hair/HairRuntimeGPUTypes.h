@@ -433,6 +433,13 @@ struct HairMeshTriangleGPU {
 // colliders are HairCapacities::sceneColliders.
 #define HAIR_MAX_COLLIDERS_PER_INSTANCE 32u
 
+// Step S18b: the fast solver's kernel keeps its guides' positions in group memory through the substeps (hairSimulate.hlsl,
+// gs_FastChain): this many float3 rows a group, shared by its 64 / lanes guides, so a guide of up to HAIR_FAST_CHAIN_POINTS(log2)
+// points fits (1 lane: 33, the builder's cap at maxVertexLevel 5; 2 lanes: 66, more than a guide has). The CPU gives the fast dispatch
+// at least the lanes its longest guide needs. 25,344 B, with the colliders' 5,892 B under D3D12's 32 KiB a group.
+#define HAIR_FAST_CHAIN_ROWS 2112u
+#define HAIR_FAST_CHAIN_POINTS(lanesLog2) (HAIR_FAST_CHAIN_ROWS / (64u >> (lanesLog2)))
+
 // Step S15a, the split kernels (hairSimulateSplitState.hlsli): a guide's thread state (HAIR_SPLIT_THREAD_WORDS uints and two float3) and
 // a simulation group's record of its group memory (uints: HAIR_SPLIT_GUIDE_FIELDS a guide, then the group's own words).
 #define HAIR_SPLIT_THREAD_WORDS 51u
@@ -487,7 +494,8 @@ struct HairSimFrameGPU {
     float gustFrequency; // Hz
     float stretchCompliance; // XPBD, s^2 (per unit mass): 0 is inextensible
     float bendCompliance;    // retired in step S17c (the fast solver takes the groom's: HairInstanceGPU::rodBendCompliance)
-    float friction;          // retired in step S17c (the fast solver takes the groom's kinetic friction)
+    // Step S19e: Hair.SimMetrics' row of the instances' wake stamps (HAIR_SIM_SLEEP_STAMP; the retired friction's slot).
+    uint sleepStampRow;
     float collisionMargin;   // metres kept between a point and a collider's surface
     float teleportDistance;  // a root that moved further than this in one frame puts its guide back on the rest pose
     float shapeCompliance;   // XPBD, s^2: of the pull toward the rigid pose at the tip; it falls to 0 at the root
@@ -550,6 +558,14 @@ struct HairSimFrameGPU {
     float airSponge;
     // Step S10d (docs/hair.md, "Collective grid (S5)"): HAIR_SIM_GRID_*.
     uint gridFlags;
+    // Step S18a (hair.sim fast_substeps): the fast solver's substeps per step (0: `substeps`, the rod's).
+    uint fastSubsteps;
+    // Step S18c (hair.sim fast_stretch_passes): the fast solver's collide + stretch passes after its direct solve.
+    uint fastStretchPasses;
+    // Step S19b: the first row of Hair.GuideFrames past the frames (2 HairCapacities::guidePoints): guide row r's theta step row is this
+    // plus r (the last substep's constraint acceleration, xyz, and w the HAIR_GUIDE_STAMP of the frame that wrote it, as a uint; within
+    // a substep its prediction). The rod's inertial prediction follows in a fourth block (HAIR_THETA_INERTIAL_ROW).
+    uint thetaRow;
 };
 // HairSimFrameGPU::gridFlags (step S10d).
 #define HAIR_SIM_GRID_SKIP_HELD 1u // a point its colliders pushed on in the last substep (a normal reaction) takes no PIC change
@@ -649,6 +665,29 @@ struct HairGridStateGPU {
 #define HAIR_SIM_TEST_STRETCH_SKIP 262144u
 // Step S17e (hair.sim fast_sag_free false, a test): the fast solver without its sag-free rest state, on the rod's rows' stiffness (S17d2's).
 #define HAIR_SIM_TEST_FAST_PLAIN_REST 524288u
+// Step S18a (hair.sim relative_substeps, BR_HAIR_RELATIVE_SUBSTEPS, default on): a guide's substeps follow the less of its world travel
+// (the root's travel, the fastest point's world speed, the colliders' world travel) and its travel relative to the rigid pose path of its
+// instance's transform (the pins ride that path exactly): its fastest point's speed less the rigid motion at that point, and its colliders'
+// travel less the rigid motion where they are (capsule ends; a mesh field's box corners, plus its own deformation). Relative travel alone
+// was measured and dropped: a guide lagging an oscillating head moves faster relative to it than in the world (docs/hair.md, "S18a results").
+#define HAIR_SIM_TEST_RELATIVE_SUBSTEPS 1048576u
+// Step S19b (hair.sim fast_inertial, fast_pull_in_solve, fast_theta, rod_pull_in_solve, rod_theta; docs/hair.md, "The fast solver"):
+// the fast solver's direct bend solve takes its rows at the inertial prediction, the shape pull's stiffness as the points' mass in
+// the solve, the theta step (HairThetaOf) for the fast solver and the rod's (its inline kernel).
+#define HAIR_SIM_TEST_FAST_INERTIAL 2097152u
+#define HAIR_SIM_TEST_FAST_PULL_SOLVE 4194304u
+#define HAIR_SIM_TEST_FAST_THETA 8388608u
+#define HAIR_SIM_TEST_ROD_PULL_SOLVE 16777216u
+#define HAIR_SIM_TEST_ROD_THETA 33554432u
+// Step S19c (hair.sim fast_contact_solve; docs/hair.md, "The fast solver"): the fast solver's direct solve holds each point in contact at its
+// start (after the integration and the pull, within HAIR_ROD_CONTACT_BAND of a collider) along the contact's normal (HairFastFactorContact),
+// and solves once more without the contacts it pulls away from.
+#define HAIR_SIM_TEST_FAST_CONTACT_SOLVE 67108864u
+// Step S19e (hair.sim grid_rest_skip, default; docs/hair.md, "Collective grid (S5)"): the grid pass leaves out an instance none of whose guides
+// was awake in the frame before (HAIR_SIM_SLEEP_STAMP): no clear, splat or measure, so its simulate pass finds no grid this frame (a guide
+// that wakes in it gathers nothing for that frame). Not for an instance whose air reads the grid (shielding, a local air field), nor in a
+// reset or rest-measuring frame.
+#define HAIR_SIM_TEST_GRID_REST_SKIP 134217728u
 
 // HairSimFrameGPU::cosseratFlags.
 #define HAIR_COSSERAT_FLAG_SAG_FREE 1u // the sag-free rest state (prestressed directors, turned rest joints)
@@ -1360,7 +1399,14 @@ struct HairPoolVertex {
 #define HAIR_SIM_METRIC_SEGMENT_INSIDE 192u
 #define HAIR_SIM_METRIC_SEGMENT_DEPTH 193u
 #define HAIR_SIM_METRIC_SEGMENT_CONTACTS 194u
+// Step S18a (measurement): in a frame that takes a step, the substeps it asked of each guide that took any (HAIR_SIM_METRIC_BROAD_GUIDES of
+// them), summed (0 in a frame that takes none).
+#define HAIR_SIM_METRIC_SUBSTEP_SUM 195u
 #define HAIR_SIM_METRIC_COUNT 196u
+// Step S19e: after every instance's rows (from HairSimFrameGPU::sleepStampRow, which the upload leaves alone), one row an instance: the last
+// frame a guide of it was awake (a simulated guide not asleep at its frame's end, an evaluated one its guide-level pass evaluated). The
+// grid pass skips an instance whose stamp is older than the frame before (HAIR_SIM_TEST_GRID_REST_SKIP).
+#define HAIR_SIM_SLEEP_STAMP(sim, instanceIndex) ((sim).sleepStampRow + (instanceIndex))
 // A strain's bin, and the strain at a bin's lower edge (bin >= 1).
 #define HAIR_SIM_METRIC_STRAIN_BIN(strain) \
     ((strain) < HAIR_SIM_METRIC_STRAIN_FIRST ? 0u : min(1u + (uint)(2.0f * log2((strain) / HAIR_SIM_METRIC_STRAIN_FIRST)), HAIR_SIM_METRIC_STRAIN_BINS - 1u))
@@ -1396,7 +1442,7 @@ static_assert(sizeof(HairMeshColliderGPU) == 96u);
 static_assert(sizeof(HairMeshVertexGPU) == 48u);
 static_assert(sizeof(HairMeshTriangleGPU) == 16u);
 static_assert(sizeof(HairSimGroup) == 16u);
-static_assert(sizeof(HairSimFrameGPU) == 212u);
+static_assert(sizeof(HairSimFrameGPU) == 224u); // (step S19b: thetaRow)
 static_assert(HAIR_SIM_METRIC_STRAIN_HISTOGRAM + HAIR_SIM_METRIC_STRAIN_BINS <= HAIR_SIM_METRIC_COUNT);
 static_assert(HAIR_SIM_METRIC_LEVEL_GUIDES + HAIR_MAX_GUIDE_LEVELS == HAIR_SIM_METRIC_STRAND_INSIDE_VERTICES);
 static_assert(HAIR_SIM_METRIC_STRAND_INSIDE_VERTICES < HAIR_SIM_METRIC_COUNT);

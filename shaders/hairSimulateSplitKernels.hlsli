@@ -59,6 +59,10 @@ void HairSplitEnter(uint3 groupId, uint groupIndex, bool narrow)
     g_HairScratchShift = instance.simScratchBase - instance.guidePointBase;
     g_HairFieldFaces = (simFrame[0].testFlags & HAIR_SIM_TEST_FIELD_FACES) != 0u;
     g_HairDragInSolve = false;
+    g_HairPullInSolve = simFrame[0].shapeCompliance > 0.0f && (simFrame[0].testFlags & HAIR_SIM_TEST_ROD_PULL_SOLVE) != 0u; // step S19b (its weight in HAIR_ROD_SCRATCH_POROUS)
+    g_HairWeightRow = HAIR_ROD_SCRATCH_POROUS;
+    g_HairTeamPull = g_HairPullInSolve ? simFrame[0].shapeCompliance : 0.0f;
+    g_HairTeamTheta = simFrame[0].stepCount != 0u && (simFrame[0].testFlags & HAIR_SIM_TEST_ROD_THETA) != 0u; // step S19b2 (none in a frame of no step)
     HairSplitLoadGroup(groupId.x, groupIndex, true, narrow);
     HairLoadGroupColliders(instance, groupIndex); // (its barriers order the group record's loads too)
     AllMemoryBarrierWithGroupSync();
@@ -120,6 +124,10 @@ void HairSimulateSplitBeginStartCS(uint3 groupId : SV_GroupID, uint groupIndex :
         g_HairScratchShift = instance.simScratchBase - instance.guidePointBase;
         g_HairFieldFaces = (simFrame[0].testFlags & HAIR_SIM_TEST_FIELD_FACES) != 0u;
         g_HairDragInSolve = false;
+        g_HairPullInSolve = simFrame[0].shapeCompliance > 0.0f && (simFrame[0].testFlags & HAIR_SIM_TEST_ROD_PULL_SOLVE) != 0u; // step S19b (its weight in HAIR_ROD_SCRATCH_POROUS)
+        g_HairWeightRow = HAIR_ROD_SCRATCH_POROUS;
+        g_HairTeamPull = g_HairPullInSolve ? simFrame[0].shapeCompliance : 0.0f;
+    g_HairTeamTheta = simFrame[0].stepCount != 0u && (simFrame[0].testFlags & HAIR_SIM_TEST_ROD_THETA) != 0u; // step S19b2 (none in a frame of no step)
     }
     AllMemoryBarrierWithGroupSync();
     const bool parts = HairSplitPartStart(groupId, groupIndex);

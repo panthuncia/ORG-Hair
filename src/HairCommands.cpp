@@ -693,6 +693,7 @@ Json DescribeSim(const HairSimStatus& status)
             { "broad_guides", instance.broadGuides },
             { "broad_colliders_mean", instance.broadGuides != 0u ? static_cast<double>(instance.broadColliders) / instance.broadGuides : 0.0 },
             { "substep_histogram", std::vector<std::uint32_t>(instance.substepBins, instance.substepBins + HAIR_SIM_METRIC_SUBSTEP_BIN_COUNT) },
+            { "substep_sum", instance.substepSum }, // step S18a (over broad_guides)
             // Step S12b: the slowest guide's serial work and its sum (parts, solves, passes, bound sweeps, frames steps, energy sweeps,
             // sweeps, point sweeps: HAIR_SIM_METRIC_WORK_*).
             { "work_max", std::vector<std::uint32_t>(instance.workMax, instance.workMax + HAIR_SIM_METRIC_WORK_FIELDS) },
@@ -750,6 +751,13 @@ Json DescribeSim(const HairSimStatus& status)
         { "shape_compliance", settings.shapeCompliance },
         { "step_seconds", settings.stepSeconds },
         { "substeps", settings.substeps },
+        { "fast_substeps", settings.fastSubsteps }, { "relative_substeps", settings.relativeSubsteps }, // step S18a
+        { "fast_stretch_passes", settings.fastStretchPasses }, // step S18c
+        { "fast_inertial", settings.fastInertial }, { "fast_pull_in_solve", settings.fastPullInSolve }, { "fast_theta", settings.fastTheta }, // step S19b
+        { "rod_pull_in_solve", settings.rodPullInSolve }, { "rod_theta", settings.rodTheta }, // step S19b
+        { "fast_contact_solve", settings.fastContactSolve }, // step S19c
+        { "grid_gather_dispatch", settings.gridGatherDispatch }, // step S18d
+        { "grid_rest_skip", settings.gridRestSkip }, // step S19e
         { "max_steps", settings.maxStepsPerFrame },
         { "wind", Float3Json(settings.wind) },
         { "wind_source", settings.windSource == HairWindSource::Procedural ? "procedural" : "hair" },
@@ -798,7 +806,7 @@ Json DescribeSim(const HairSimStatus& status)
         { "dispatch", settings.dispatch == HairSimDispatch::Ranks ? "ranks" : settings.dispatch == HairSimDispatch::Team ? "team" :
             settings.dispatch == HairSimDispatch::Split ? "split" : "inline" }, // S11c, S12d, S15a
         { "split_rounds", settings.splitRounds }, { "split_adaptive", settings.splitAdaptive }, // step S15a
-        { "team_cooperative", settings.teamCooperative }, { "team_sort", settings.teamSort }, { "team_costly", settings.teamCostly }, // step S12d
+        { "team_cooperative", settings.teamCooperative }, // step S12d (S18e: team_sort, team_costly removed)
         { "team_parallel", settings.teamParallel }, // step S13b
         { "team_order", settings.teamOrder == HairTeamOrder::Auto ? "auto" : settings.teamOrder == HairTeamOrder::On ? "on" : "off" }, // S16c/S16d
         { "team_resident_groups", settings.teamResidentGroups }, // step S16d
@@ -1513,6 +1521,23 @@ std::vector<org::modules::Registration> RegisterHairCommands(org::modules::IComm
         sim.shapeCompliance = args.value("shape_compliance", sim.shapeCompliance);
         sim.stepSeconds = args.value("step_seconds", sim.stepSeconds);
         sim.substeps = args.value("substeps", sim.substeps);
+        sim.fastSubsteps = args.value("fast_substeps", sim.fastSubsteps); // step S18a
+        sim.fastStretchPasses = args.value("fast_stretch_passes", sim.fastStretchPasses); // step S18c
+        sim.fastInertial = args.value("fast_inertial", sim.fastInertial); // step S19b
+        sim.fastPullInSolve = args.value("fast_pull_in_solve", sim.fastPullInSolve);
+        sim.fastTheta = args.value("fast_theta", sim.fastTheta);
+        sim.rodPullInSolve = args.value("rod_pull_in_solve", sim.rodPullInSolve);
+        sim.rodTheta = args.value("rod_theta", sim.rodTheta);
+        sim.fastContactSolve = args.value("fast_contact_solve", sim.fastContactSolve); // step S19c
+        if (const auto relative = args.find("relative_substeps"); relative != args.end()) { // true/1: the less of world and relative travel
+            sim.relativeSubsteps = relative->is_boolean() ? relative->get<bool>() : relative->get<std::uint32_t>() != 0u;
+        }
+        if (const auto gather = args.find("grid_gather_dispatch"); gather != args.end()) { // step S18d
+            sim.gridGatherDispatch = gather->is_boolean() ? gather->get<bool>() : gather->get<std::uint32_t>() != 0u;
+        }
+        if (const auto skip = args.find("grid_rest_skip"); skip != args.end()) { // step S19e
+            sim.gridRestSkip = skip->is_boolean() ? skip->get<bool>() : skip->get<std::uint32_t>() != 0u;
+        }
         sim.maxStepsPerFrame = args.value("max_steps", sim.maxStepsPerFrame);
         sim.wind = ReadFloat3(args, "wind", sim.wind);
         sim.gustAmplitude = args.value("gust_amplitude", sim.gustAmplitude);
@@ -1580,8 +1605,6 @@ std::vector<org::modules::Registration> RegisterHairCommands(org::modules::IComm
         sim.guideContacts = args.value("guide_contacts", sim.guideContacts); // step S10b
         sim.asyncQueue = args.value("async", sim.asyncQueue); // step S14a
         sim.teamCooperative = (std::min)(args.value("team_cooperative", sim.teamCooperative), 64u); // step S12d
-        sim.teamSort = args.value("team_sort", sim.teamSort);
-        sim.teamCostly = (std::min)(args.value("team_costly", sim.teamCostly), 100u);
         sim.teamParallel = (std::min)(args.value("team_parallel", sim.teamParallel), 3u); // step S13b
         if (const auto order = args.find("team_order"); order != args.end()) { // steps S16c/S16d: true/"on", false/"off", "auto"
             sim.teamOrder = order->is_string() ? (order->get<std::string>() == "auto" ? HairTeamOrder::Auto : order->get<std::string>() == "on" ? HairTeamOrder::On : HairTeamOrder::Off)

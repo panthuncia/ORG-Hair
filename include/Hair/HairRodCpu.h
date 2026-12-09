@@ -32,12 +32,14 @@ struct Capsule {
 // Step S4e's options as every RodSettings starts (false, as the runtime's): HairCoreTests sets them from
 // HAIR_ROD_TEST_FRICTION and HAIR_ROD_TEST_PULL_SOLVE, so that every CPU test can be run with them on.
 inline bool g_defaultFriction = false;
-inline bool g_defaultPullSolve = false;
+inline bool g_defaultPullSolve = true; // (step S19b: on, as the shader's hair.sim rod_pull_in_solve)
 // Step S10c: HairCoreTests sets this from HAIR_ROD_TEST_TWIST_RATIO (GJ / EI; 0: the material's), so every CPU test can be
 // run with the twist bonding exponent's GJ / EI (b_t = 1 at the default material: 0.0754).
 inline float g_defaultTwistRatio = 0.0f;
 // The frames' line search (UpdateFrames): steps searched, halvings taken, searches that ran out of halvings.
 inline long long g_framesSearchCount[3] = { 0, 0, 0 };
+// Step S19b2 (study): a factor on the frames' twist predictor (HairRodFramePredictOf).
+inline float g_framePredictScale = 1.0f;
 
 // The solver's defaults (HairSimSettings' rod fields and GroomPhysicalMaterial's).
 struct RodSettings {
@@ -131,6 +133,14 @@ struct RodSettings {
     // HairRodShared.h): a forecast after the integration that halves a part, extra stretch passes while they make progress,
     // and a part taken back whole and halved when it still ends above the tolerance. The shader's arithmetic.
     bool guarded = false;
+    // Step S19b (hair.sim rod_theta, off by default as there): the theta step (HairThetaOf; ThetaStart / ThetaEnd), the pull, the solves, the
+    // passes and the frames at theta h. Substep only (not guarded).
+    bool theta = false;
+    // Step S18c (study): the stretch passes after a substep's solve (HAIR_STRETCH_PASSES, 3 in the shader). Substep only.
+    int stretchPasses = 3;
+    // Step S19b2 (set by Substep with `theta`): each frame, once carried, turned about its segment by this times its last twist rate
+    // (HairRodFramePredictOf(h) h; Strand::frameTurn).
+    float framePredict = 0.0f;
 };
 
 inline bool g_holdInStretch = false; // StretchSolve's holdFixed in Substep (a test variant, step S4a)
@@ -196,6 +206,11 @@ struct Strand {
     std::vector<Float3> shift;
     // Step S17e: the fast solver's rest multipliers by point (SolveFastRest, groom space, per unit build gravity; HairFastCpu.h). Empty: none.
     std::vector<Float3> fastRest;
+    // Step S19b (ThetaStart, ThetaEnd; FastSettings::inertial and theta, RodSettings::theta). By point: the constraint acceleration the last
+    // theta substep gave it (carried to the next substep's prediction; x 1e30: none), and within a substep its inertial prediction x + h v.
+    std::vector<Float3> fastAcceleration, fastInertial;
+    std::vector<Float3> external; // step S19b: by point, what SubstepIntegrate added to x + h v (gravity, drag, loads) over h^2
+    std::vector<float> frameTurn; // step S19b2 (theta substeps): by frame, its twist rate over the last substep (HairRodFrameTwist over h, rad/s)
     // Step S17g: a move added to a pinned point's rigid pose (a sliding tie's slide along its axis; HairFastCpu.h only). Empty: none.
     std::vector<Float3> pinShift;
 
@@ -1248,8 +1263,9 @@ inline void SubstepIntegrate(Strand& strand, const RodSettings& s, Float3 air)
     Float3 parentBefore = strand.previous[1];
     // Stage 4 M1: with the drag in the solve's mass, each point's inverse mass this substep.
     const bool dragWeights = s.physicalDrag && s.dragInSolve;
-    if (s.pullInSolve || dragWeights) strand.weight.assign(static_cast<std::size_t>(n), 1.0f);
+    if ((s.pullInSolve && s.shapeCompliance > 0.0f) || dragWeights) strand.weight.assign(static_cast<std::size_t>(n), 1.0f); // (step S19b: as the shader, no pull no weights)
     else strand.weight.clear();
+    strand.external.assign(static_cast<std::size_t>(n), Float3{});
     for (int j = 2; j < n; ++j) {
         const Float3 before = Pinned(strand, j) ? strand.previous[j] : strand.x[j]; // a pinned point has moved already
         const Float3 tangent = HairSfNormalize(before - parentBefore, strand.normal);
@@ -1262,12 +1278,14 @@ inline void SubstepIntegrate(Strand& strand, const RodSettings& s, Float3 air)
             float rateAcross = 0.0f;
             step = HairDragRelaxedStep(step, air, tangent, s.gravity * (1.0f - s.drag.buoyancy) + load, s.drag, h, &rateAcross);
             if (dragWeights) strand.weight[j] = HairDragSolveWeight(rateAcross, s.drag.addedMass, h);
+            strand.external[j] = (step - (strand.x[j] - strand.previous[j]) * stepScale) * (1.0f / (h * h));
             strand.previous[j] = strand.x[j];
             strand.x[j] = strand.x[j] + step;
             continue;
         }
         const Float3 relative = air * h - step;
         const Float3 relativeAlong = tangent * Dot(relative, tangent);
+        strand.external[j] = ((relative - relativeAlong) * across + relativeAlong * along) * (1.0f / (h * h)) + s.gravity + load;
         step = step + (relative - relativeAlong) * across + relativeAlong * along;
         strand.previous[j] = strand.x[j];
         strand.x[j] = strand.x[j] + step + (s.gravity + load) * (h * h);
@@ -1293,6 +1311,12 @@ inline void SubstepConstrain(Strand& strand, const RodSettings& s, SubstepStats&
     if (s.contactSolve) HoldOnSurfaces(strand, s);
     if (g_substepHook) g_substepHook(3, strand, h);
     if (s.carryFrames) CarryFrames(strand);
+    if (s.framePredict != 0.0f && strand.frameTurn.size() == strand.frames.size()) {
+        for (std::size_t k = 1; k < strand.frames.size(); ++k) {
+            const Float3 axis = HairQuatRotate(strand.frames[k], RestDirection(strand, static_cast<int>(k)));
+            strand.frames[k] = HairQuatNormalize(HairQuatMul(HairQuatAxisAngle(axis, s.framePredict * strand.frameTurn[k]), strand.frames[k]));
+        }
+    }
     ContactSolve(strand, s, stats, trace);
     if (g_substepHook) g_substepHook(4, strand, h);
 }
@@ -1383,11 +1407,84 @@ inline void SubstepFinish(Strand& strand, const RodSettings& s, SubstepStats& st
     }
 }
 
+// Step S19b, the theta step (HairRodShared.h's HairThetaOf; hairSimulate.hlsl): point j's external acceleration this substep (what
+// SubstepIntegrate added to x + h v: gravity, drag, loads; Strand::external); the theta step's prediction less the inertial one,
+// h^2 theta ((1 - theta) f + a), f the constraint acceleration the last substep carried (Strand::fastAcceleration; -a where there is none:
+// hairRod.hlsli's HairThetaPredicted).
+inline Float3 ExternalAcceleration(const Strand& strand, const RodSettings& s, int j)
+{
+    const std::size_t r = static_cast<std::size_t>(j);
+    if (r < strand.external.size()) return strand.external[r];
+    const Float3 gravity = s.physicalDrag ? s.gravity * (1.0f - s.drag.buoyancy) : s.gravity;
+    return gravity + (r < strand.load.size() ? strand.load[r] : Float3{}) + (j == static_cast<int>(strand.x.size()) - 1 ? s.tipLoad : Float3{});
+}
+inline Float3 ThetaPredicted(const Strand& strand, const RodSettings& s, int j, float theta)
+{
+    const float h = s.substepSeconds;
+    const Float3 external = ExternalAcceleration(strand, s, j);
+    const Float3 carried = strand.fastAcceleration[static_cast<std::size_t>(j)];
+    const Float3 acceleration = carried.x < 1.0e20f ? carried : external * -1.0f;
+    return (acceleration * (1.0f - theta) + external) * (h * h * theta);
+}
+// After the integration: the inertial prediction x + h v (Strand::fastInertial: the integrated positions less the external acceleration's
+// step) and, below theta 1, the theta step's prediction from it. Free points only (from 2, not pinned).
+inline void ThetaStart(Strand& strand, const RodSettings& s, float theta)
+{
+    const int n = static_cast<int>(strand.x.size());
+    const float h = s.substepSeconds;
+    if (strand.fastAcceleration.size() != strand.x.size()) strand.fastAcceleration.assign(strand.x.size(), Float3{ 1.0e30f, 0.0f, 0.0f }); // (none)
+    strand.fastInertial = strand.x;
+    for (int j = 2; j < n; ++j) {
+        if (Pinned(strand, j)) continue;
+        const std::size_t r = static_cast<std::size_t>(j);
+        strand.fastInertial[r] = strand.x[r] - ExternalAcceleration(strand, s, j) * (h * h);
+        if (theta < 1.0f) strand.x[r] = strand.fastInertial[r] + ThetaPredicted(strand, s, j, theta);
+    }
+}
+// The substep's end: the velocity (x' - x - h (1 - theta) v) / (theta h), as the passes changed it (their moves of `previous` kept), and
+// the constraint acceleration (x' - the prediction) / (theta h)^2 carried on.
+inline void ThetaEnd(Strand& strand, const RodSettings& s, float theta)
+{
+    const int n = static_cast<int>(strand.x.size());
+    const float h = s.substepSeconds;
+    if (strand.fastInertial.size() != strand.x.size()) return;
+    std::vector<Float3> carried(strand.x.size());
+    for (int j = 2; j < n; ++j) {
+        if (Pinned(strand, j)) continue;
+        const std::size_t r = static_cast<std::size_t>(j);
+        carried[r] = (strand.x[r] - strand.fastInertial[r] - ThetaPredicted(strand, s, j, theta)) * (1.0f / (theta * theta * h * h));
+        strand.previous[r] = strand.previous[r] - (strand.x[r] - strand.fastInertial[r]) * ((1.0f - theta) / theta);
+    }
+    for (int j = 2; j < n; ++j) {
+        if (!Pinned(strand, j)) strand.fastAcceleration[static_cast<std::size_t>(j)] = carried[static_cast<std::size_t>(j)];
+    }
+}
+
 inline SubstepStats Substep(Strand& strand, const RodSettings& s, Float3 air, SolveTrace* trace = nullptr)
 {
     SubstepStats stats;
+    const float theta = s.theta ? HairThetaOf(s.substepSeconds) : 1.0f;
+    if (theta < 1.0f) {
+        // Step S19b: the theta step (RodSettings::theta).
+        SubstepIntegrate(strand, s, air);
+        ThetaStart(strand, s, theta);
+        RodSettings at = s;
+        at.substepSeconds = theta * s.substepSeconds;
+        at.framePredict = HairRodFramePredictOf(s.substepSeconds) * s.substepSeconds * g_framePredictScale; // step S19b2
+        const std::vector<HairQuat> framesStart = strand.frames;
+        SubstepConstrain(strand, at, stats, trace);
+        for (int pass = 0; pass < at.stretchPasses; ++pass) SubstepStretchPass(strand, at, pass, stats);
+        SubstepFinish(strand, at, stats);
+        ThetaEnd(strand, s, theta);
+        // Step S19b2: each frame's twist rate over the substep, for the next one's prediction.
+        strand.frameTurn.assign(strand.frames.size(), 0.0f);
+        for (std::size_t k = 1; k < strand.frames.size(); ++k) {
+            strand.frameTurn[k] = HairRodFrameTwist(framesStart[k], strand.frames[k], RestDirection(strand, static_cast<int>(k))) / s.substepSeconds;
+        }
+        return stats;
+    }
     SubstepSolve(strand, s, air, stats, trace);
-    for (int pass = 0; pass < 3; ++pass) SubstepStretchPass(strand, s, pass, stats); // HAIR_STRETCH_PASSES
+    for (int pass = 0; pass < s.stretchPasses; ++pass) SubstepStretchPass(strand, s, pass, stats); // HAIR_STRETCH_PASSES
     SubstepFinish(strand, s, stats);
     return stats;
 }

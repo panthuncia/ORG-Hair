@@ -54,6 +54,35 @@ uint HairRodScratchSlot(uint row)
 // substep (HAIR_ROD_FACE_ADMITTED in its admission code): the face's normal (xyz) and the point's gap to the face's plane at
 // the solve's start (w).
 #define HAIR_ROD_SCRATCH_FACE 12u
+// Step S19b: the fast solver's inertial prediction this substep, x + h v (xyz): its direct solve takes its rows there (hair.sim
+// fast_inertial), and the theta step's end its velocity from it. (The rod has no such row free: the guard's first row.)
+#define HAIR_SIM_SCRATCH_INERTIAL 9u
+// Step S19c (hair.sim fast_contact_solve): the fast solver's contact at its direct solve's start (xyz its normal, 0 none; row 4), and where the
+// point started the solve (xyz; row 5, the rod's HELD row, which the fast solver leaves free).
+#define HAIR_SIM_SCRATCH_CONTACT 4u
+#define HAIR_SIM_SCRATCH_CONTACT_START 5u
+// The rod's (its guarded parts keep their start in scratch rows 9 to 11): the fourth block of Hair.GuideFrames, after the theta rows
+// (HairSimFrameGPU::thetaRow is twice the guide point capacity). Step S19b2: its w is the twist rate of the frame that ends at the point
+// over the last substep (HairRodFrameTwist, rad/s), which the next substep's frames carried take (HairRodFramePredictOf); the integration
+// writes xyz only, and 0 to w with a stale theta row (HairThetaFresh).
+#define HAIR_THETA_INERTIAL_ROW(sim, row) ((sim).thetaRow + ((sim).thetaRow >> 1u) + (row))
+
+// Step S19b, the theta step (HairThetaOf in HairRodShared.h): its prediction less the inertial one, h^2 theta ((1 - theta) f + a), a the
+// point's external acceleration this substep (what the integration added to x + h v: gravity, drag, the speed clamp), f the constraint
+// acceleration the guide's last substep carried in its row of Hair.GuideFrames (HairSimFrameGPU::thetaRow): `stamp`, the HAIR_GUIDE_STAMP
+// of this frame, or the frame before, and finite; otherwise -a, as at rest.
+bool HairThetaFresh(float4 carried, uint stamp)
+{
+    const uint written = asuint(carried.w);
+    return (written == stamp || written + 1u == stamp) && all(abs(carried.xyz) < 1.0e20f);
+}
+
+float3 HairThetaPredicted(float4 carried, uint stamp, float3 external, float theta, float seconds)
+{
+    const float3 acceleration = HairThetaFresh(carried, stamp) ? carried.xyz : -external;
+    return (acceleration * (1.0f - theta) + external) * (seconds * seconds * theta);
+}
+
 // Step S10e (hair.sim rod_field_faces, HAIR_SIM_TEST_FIELD_FACES): set once per thread by the simulate pass.
 static bool g_HairFieldFaces = false;
 // Whether the drag is in the rod solve's mass this dispatch (HAIR_SIM_AIR_DRAG_IN_SOLVE with the physical drag): set once per
@@ -70,10 +99,24 @@ float4 HairRodPackAir(float3 velocity, float transmittance, float weight)
     return float4(velocity, asfloat(f32tof16(transmittance) | (f32tof16(weight) << 16u)));
 }
 
-// A point's inverse mass in the solve and the stretch passes this substep: 1 without the drag in the mass.
+// Step S19b (hair.sim rod_pull_in_solve): the shape pull's stiffness in the rod solve's mass too: each substep's pull writes the weight
+// (the drag's times c / (1 + c), c the pull's compliance over the point's mass) in the same half. Set once per thread by each kernel.
+static bool g_HairPullInSolve = false;
+
+// A point's inverse mass in the solve and the stretch passes this substep: 1 without the drag or the pull in the mass.
+// Step S19b: the scratch row whose w holds the weight: HAIR_ROD_SCRATCH_AIR, or in the team and split kernels (no drag in the mass, and
+// their solve's diagonal factor takes rows 6 to 8 but only xy of 8) HAIR_ROD_SCRATCH_POROUS. Set once per thread by the simulate pass.
+static uint g_HairWeightRow = HAIR_ROD_SCRATCH_AIR;
 float HairRodSolveWeight(RWStructuredBuffer<float4> scratch, uint row)
 {
-    return g_HairDragInSolve ? f16tof32(asuint(scratch[HairRodScratchSlot(row) + HAIR_ROD_SCRATCH_AIR].w) >> 16u) : 1.0f;
+    return g_HairDragInSolve || g_HairPullInSolve ? f16tof32(asuint(scratch[HairRodScratchSlot(row) + g_HairWeightRow].w) >> 16u) : 1.0f;
+}
+
+// Step S19b: the pull's share of a point's weight, written by the pull (above). `row` the point's AIR row as it is.
+float4 HairRodPullWeighted(float4 row, float compliance)
+{
+    const float weight = (g_HairDragInSolve ? f16tof32(asuint(row.w) >> 16u) : 1.0f) * (compliance / (1.0f + compliance));
+    return HairRodPackAir(row.xyz, HairRodAirTransmittance(row), weight);
 }
 // The sixth float4 of a point's scratch: the move static friction made to hold it on its collider at the substep's start
 // (w 1), which a point that then slides gives back (HairRodUndoSolve; with friction through the solve it keeps the move,
@@ -557,7 +600,7 @@ uint HairRodSolve(RWStructuredBuffer<HairGuidePoint> guidePoints, RWStructuredBu
         {
             scratch[slot + 6u] = float4(lDiag.r0.x, lDiag.r1.x, lDiag.r1.y, lDiag.r2.x);
             scratch[slot + 7u] = float4(lDiag.r2.y, lDiag.r2.z, lDiag.r3.x, lDiag.r3.y);
-            scratch[slot + 8u] = float4(lDiag.r3.z, lDiag.r3.w, 0.0f, 0.0f);
+            scratch[slot + 8u].xy = float2(lDiag.r3.z, lDiag.r3.w); // (w: the pull's weight, step S19b)
         }
         else
         {
@@ -956,8 +999,52 @@ void HairRodUndoSolve(RWStructuredBuffer<HairGuidePoint> guidePoints, RWStructur
 // Each frame carried onto its segment as the points now are (time-parallel transport; the root's frame is the root's
 // orientation `root` turned onto the first segment), so that the rows' frames are adapted: the twist row's holonomy is
 // exact only then (docs/hair.md, "The rod solver").
+// Step S19b2: the rod's theta step at a free point after its integration (inline, team and split kernels): `inertial` its x + h v, `integrated`
+// where the integration took it; keeps both rows (HAIR_THETA_INERTIAL_ROW's w only with a stale theta row) and returns the prediction.
+float3 HairRodThetaStart(RWStructuredBuffer<float4> frames, uint thetaSlot, uint inertialSlot, uint stamp, float3 inertial, float3 integrated, float theta,
+    float seconds)
+{
+    const float4 carried = frames[thetaSlot];
+    if (HairThetaFresh(carried, stamp) || asuint(carried.w) == stamp + 2u) // (a part taken back keeps the twist rates it started with)
+    {
+        frames[inertialSlot].xyz = inertial;
+    }
+    else
+    {
+        frames[inertialSlot] = float4(inertial, 0.0f);
+    }
+    const float3 predicted = inertial + HairThetaPredicted(carried, stamp, (integrated - inertial) / (seconds * seconds), theta, seconds);
+    frames[thetaSlot] = float4(predicted, asfloat(stamp + 2u)); // (kept to the substep's end, stamped stale meanwhile)
+    return predicted;
+}
+
+// Step S19b2: the rod's theta step's end at free point i (HairSimulate's for the rod; the team and split kernels'): the constraint
+// acceleration into its theta row, its velocity's start moved, and the twist rate of frame i - 1 over the substep (from `frameStart`, the
+// frame as the part started, HAIR_ROD_SCRATCH_GUARD's third row; `guarded` false: none) into its inertial row's w.
+void HairRodThetaEnd(RWStructuredBuffer<HairGuidePoint> guidePoints, RWStructuredBuffer<float4> frames, uint thetaSlot, uint inertialSlot, uint stamp,
+    uint row, float3 position, float theta, float seconds, bool guarded, float4 frameStart, float3 restDirection)
+{
+    const float4 inertial = frames[inertialSlot];
+    const float3 predicted = frames[thetaSlot].xyz;
+    frames[thetaSlot] = float4((position - predicted) / (seconds * seconds * theta * theta), asfloat(stamp));
+    guidePoints[row].solverPrevious -= (position - inertial.xyz) * ((1.0f - theta) / theta);
+    frames[inertialSlot].w = guarded ? HairRodFrameTwist(HairQuatMake(frameStart.xyz, frameStart.w), HairRodLoadFrame(frames, row - 1u, 0u), restDirection) / seconds
+                                     : 0.0f;
+}
+// Step S19b2 (HairRodFramePredictOf): a carried frame turned about its segment `direction` by `predict` times the twist rate in `rateSlot`'s w.
+HairQuat HairRodPredictFrame(HairQuat carried, float3 direction, float predict, RWStructuredBuffer<float4> frames, uint rateSlot)
+{
+    [branch] if (predict == 0.0f)
+    {
+        return carried;
+    }
+    return HairQuatNormalize(HairQuatMul(HairQuatAxisAngle(direction, predict * frames[rateSlot].w), carried));
+}
+
+// Step S19b2: `predict` (HairRodFramePredictOf times h; 0 none) and `inertialRow` (HAIR_THETA_INERTIAL_ROW of the guide's row 0): each frame
+// k >= 1 also turned about its segment by predict times its twist rate (point k + 1's inertial row's w).
 void HairRodCarryFrames(RWStructuredBuffer<HairGuidePoint> guidePoints, RWStructuredBuffer<float4> frames, StructuredBuffer<float4> restPoints,
-    uint restBase, uint base, uint pointCount, HairQuat root, float3 fallback)
+    uint restBase, uint base, uint pointCount, HairQuat root, float3 fallback, float predict, uint inertialRow)
 {
     float3 restAt = restPoints[restBase].xyz;
     float3 at = guidePoints[base].position;
@@ -973,7 +1060,8 @@ void HairRodCarryFrames(RWStructuredBuffer<HairGuidePoint> guidePoints, RWStruct
         }
         const float3 direction = HairSfNormalizeOrTurned(next - at, frame, restDirection);
         // The root's frame is the root's orientation turned onto its segment; the others are carried.
-        HairRodStoreFrame(frames, base + k, 0u, HairRodTransportFrame(frame, restDirection, direction));
+        HairRodStoreFrame(frames, base + k, 0u, HairRodPredictFrame(HairRodTransportFrame(frame, restDirection, direction), direction,
+            k != 0u ? predict : 0.0f, frames, inertialRow + k + 1u));
         restAt = restNext;
         at = next;
     }

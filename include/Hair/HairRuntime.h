@@ -154,7 +154,39 @@ struct HairSimSettings {
     float shapeCompliance = 0.01f;
     float bendCompliance = 1.0e-5f; // retired in step S17c (above)
     float stepSeconds = 1.0f / 60.0f; // one fixed step
-    std::uint32_t substeps = 4u;      // per step
+    // Per step, the base count (a guide takes more when it travels further: HAIR_SIM_SUBSTEP_TRAVEL). Step S19e: 2 (was 4), for both solvers,
+    // since S19b/S19b2's large-step fixes (the theta step, the pull in the solve, the rod's twist predictor) meet S19a's criteria at 2;
+    // 4 stays the higher-quality setting (docs/hair.md, "S19e results"). BR_HAIR_SUBSTEPS sets it at start.
+    std::uint32_t substeps = 2u;
+    // Step S18a: the fast solver's substeps per step (0: `substeps`). BR_HAIR_FAST_SUBSTEPS sets it at start.
+    std::uint32_t fastSubsteps = 0u;
+    // Step S18c: the fast solver's collide + stretch passes after its direct solve (which holds length along each segment since S18c), before
+    // its length pass (an instance starved of scratch rows takes its sweep and HAIR_FAST_STRETCH_PASSES). BR_HAIR_FAST_STRETCH_PASSES sets it at start.
+    std::uint32_t fastStretchPasses = 3u; // (HairRodShared.h's HAIR_FAST_DIRECT_STRETCH_PASSES)
+    // Step S19b (docs/hair.md, "The fast solver" and "The rod solver"): the large-step fixes. fastInertial: the fast solver's direct bend solve
+    // takes its rows at the inertial prediction (HAIR_SIM_TEST_FAST_INERTIAL); fastPullInSolve / rodPullInSolve: the shape pull's stiffness as
+    // the points' mass in the solve (HAIR_SIM_TEST_FAST_PULL_SOLVE / HAIR_SIM_TEST_ROD_PULL_SOLVE); fastTheta / rodTheta: the theta step
+    // (HAIR_SIM_TEST_FAST_THETA / HAIR_SIM_TEST_ROD_THETA; HairThetaOf: backward Euler up to 1/240 s substeps, so it acts below 4 substeps a
+    // 1/60 s step). Step S19b2: the rod's theta step runs in the inline, team and split kernels, with the frames' twist predictor
+    // (HairRodFramePredictOf), on by default. BR_HAIR_FAST_INERTIAL,
+    // BR_HAIR_FAST_PULL_SOLVE, BR_HAIR_FAST_THETA, BR_HAIR_ROD_PULL_SOLVE and BR_HAIR_ROD_THETA set them at start.
+    bool fastInertial = true;
+    bool fastPullInSolve = true;
+    bool fastTheta = true;
+    bool rodPullInSolve = true;
+    bool rodTheta = true; // step S19b2 (S19b: false, inline kernel only)
+    // Step S19c: the fast solver's direct solve holds its points in contact along the contact's normal, letting go of those it pulls away from
+    // (HAIR_SIM_TEST_FAST_CONTACT_SOLVE; docs/hair.md, "The fast solver"). BR_HAIR_FAST_CONTACT_SOLVE sets it at start.
+    bool fastContactSolve = false;
+    // Step S18a (HAIR_SIM_TEST_RELATIVE_SUBSTEPS, default): a guide's substeps follow the less of its world travel and its travel relative to
+    // its instance's rigid pose path (docs/hair.md, "Simulation machinery"); false: world travel alone. BR_HAIR_RELATIVE_SUBSTEPS sets it at start.
+    bool relativeSubsteps = true;
+    // Step S18d (default): the frame start's grid gather in its own dispatch, one thread a guide point (HairSimulateGatherCS), before the
+    // solvers' kernels; false: on the guides' threads (the team kernel's HairTeamPreGather) as before. BR_HAIR_GRID_GATHER_DISPATCH sets it at start.
+    bool gridGatherDispatch = true;
+    // Step S19e (default): the grid pass leaves out an instance none of whose guides was awake in the frame before (HAIR_SIM_TEST_GRID_REST_SKIP;
+    // docs/hair.md, "Collective grid (S5)"). BR_HAIR_GRID_REST_SKIP sets it at start.
+    bool gridRestSkip = true;
     // The most steps one frame takes. A frame longer than that many steps loses the rest of its time (HairSimStatus).
     std::uint32_t maxStepsPerFrame = 4u;
     Float3 wind{};                // m/s
@@ -340,8 +372,6 @@ struct HairSimSettings {
     // Step S12d (dispatch "team"): a part of the frame with at most this many of a thread group's 64 guides takes the stretch passes, the
     // frames' update and the banded solve with the group's threads on its points; one with more on each guide's thread.
     std::uint32_t teamCooperative = 16u;
-    std::uint32_t teamCostly = 0u; // step S12d: % of a part's points near colliders from which it is cooperative whatever its guides (0: never)
-    bool teamSort = false; // step S12d: the team kernel takes its collision work sorted by expected cost (hairSimulateTeam.hlsli); measured neutral
     // Step S13b: the team kernel's stretch passes (bit 0) and frames' update (bit 1) in one wave a guide, their tridiagonals solved by
     // parallel cyclic reduction across its lanes (hairSimulateTeam.hlsli, HairTeamCyclicSolve); off: on each guide's thread (measured faster).
     std::uint32_t teamParallel = 0u;
@@ -622,6 +652,7 @@ struct HairSimMetrics {
     std::uint32_t broadGuides = 0u;
     std::uint32_t broadColliders = 0u;
     std::uint32_t substepBins[HAIR_SIM_METRIC_SUBSTEP_BIN_COUNT] = {};
+    std::uint32_t substepSum = 0u; // step S18a: HAIR_SIM_METRIC_SUBSTEP_SUM (over broadGuides: the mean substeps a guide asked)
     std::uint32_t broadMisses = 0u;
     bool hasBroadClosest = false;
     float broadClosest = 0.0f;
@@ -1379,9 +1410,14 @@ struct HairFramePlan {
     // [simulateGroups, simulateGroups + fastGroups) of the list.
     std::uint32_t fastGroups = 0u;
     std::uint32_t fastLanesLog2 = 0u; // step S17h: the fast dispatch's lanes a guide (log2): fastGroups << it groups (HairSimSettings::fastLanes)
+    // Step S18b: the first dispatch's lanes a guide when the frame's solver is the fast one (its kernel then): only what its longest guide
+    // needs in group memory (HAIR_FAST_CHAIN_POINTS), simulateGroups << it groups.
+    std::uint32_t mainLanesLog2 = 0u;
+    std::uint32_t gatherPoints = 0u; // step S18d: the longest guide of both dispatches' instances: the gather dispatch's groups a row (less 2)
     bool restInline = false; // step S11c: not HairSimDispatch::Ranks: the rod's and (S17c) the fast solver's threads take the rest test
     bool team = false;       // step S12d: HairSimDispatch::Team and nothing the team kernel leaves to the other: HairSimulateRodTeamCS
-    std::uint32_t teamCooperative = 0u; // HairSimSettings::teamCooperative, teamCostly in bits 8-15, teamParallel in bits 16-17, teamSort in bit 31,
+    bool rodTheta = false;   // step S19b: the rod's theta step acts (HairSimSettings::rodTheta and substeps longer than its reference; S19b2: every rod kernel)
+    std::uint32_t teamCooperative = 0u; // HairSimSettings::teamCooperative, teamParallel in bits 16-17,
                                         // teamOrder in bit 18 (step S16c)
     bool teamOrder = false;             // step S16c: with team, the guides sorted this frame (HairSimSettings::teamOrder; the sort pass records)
     bool split = false;                 // step S15a: with team, the split kernels take the frame (HairSimDispatch::Split)

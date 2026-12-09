@@ -363,6 +363,21 @@ int3 HairGridUnpackCell(uint key)
     return int3((int)(key & 1023u), (int)((key >> 10u) & 1023u), (int)((key >> 20u) & 1023u)) - 512;
 }
 
+// Step S18d: whether the simulate pass's gather dispatch (HairSimulateGatherCS, hairSimulate.hlsl) worked out this guide's grid change
+// for the frame start into its scratch rows 0 and 1 (point j's: the change and |pic|, then |push|): a guide that was simulated and awake
+// in the frame before, of an instance with scratch rows and this frame's grid. The solvers' frame start applies them where it would
+// gather (hairSimulateBegin.hlsli); every other guide (waking, starting, without scratch) gathers on its thread as before. The dispatch
+// and the frame start decide alike: the same rows, read before either writes them.
+bool HairGridPreGathers(HairInstanceGPU instance, HairSimFrameGPU sim, HairGridStateGPU gridState, uint storedState, uint pointCount)
+{
+    return (instance.simFlags & HAIR_SIM_FLAG_ENABLED) != 0u && (instance.simFlags & HAIR_SIM_FLAG_RESET) == 0u &&
+        instance.guidePointBase != HAIR_INVALID_INDEX && instance.simScratchBase != HAIR_INVALID_INDEX && instance.gridResolution != 0u &&
+        (sim.gridPicShare > 0.0f || sim.gridPressureStep > 0.0f) && sim.stepCount != 0u && gridState.frame == sim.frameNumber &&
+        gridState.cellBase == instance.gridCellBase && gridState.resolution == instance.gridResolution && pointCount >= 3u &&
+        pointCount <= HAIR_MAX_GUIDE_SEGMENTS + 1u &&
+        (storedState & (HAIR_GUIDE_STATE_SIMULATED | HAIR_GUIDE_STATE_ASLEEP)) == HAIR_GUIDE_STATE_SIMULATED;
+}
+
 // The collective grid (step S5; the grid pass filled it this frame from the rows as they are now, before this pass): each point's
 // velocity changes once, before the substeps, by the PIC share of the other guides' velocity in its cells and the pressure's push
 // out of cells denser than the threshold. The guide's own amounts are worked out again from the same rows and left out, so a guide

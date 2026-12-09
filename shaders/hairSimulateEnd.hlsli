@@ -5,7 +5,7 @@
     // that read them see live frames in every tier.
     if (!framed && keepsFrames && substepCount != 0u && pointCount >= 3u)
     {
-        HairRodCarryFrames(guidePoints, guideFrames, guideRest, restBase, base, pointCount, rootRotation, follow.basis[2]);
+        HairRodCarryFrames(guidePoints, guideFrames, guideRest, restBase, base, pointCount, rootRotation, follow.basis[2], 0.0f, 0u);
     }
     // Step S4f: a guide whose state is no longer finite (a solve that failed) starts again from its rest pose, at rest, and
     // is counted (HAIR_SIM_METRIC_NONFINITE_RESETS): one guide's failure no longer spreads into the frame's metrics.
@@ -161,7 +161,12 @@
         if (rig.clampFirst != HAIR_INVALID_INDEX && substepCount != 0u && advance)
         {
             // The last substep's clamp reaction against the weight of the guide's points past the tie (unit masses).
-            const float weight = (float)(pointCount - 1u - rig.tiePoint) * length(sim.gravity) * substepSeconds * substepSeconds;
+            // Step S19e: the theta step's solve runs at theta h, so its reaction carries theta^2 of the h^2 weight; scale the weight to match
+            // (at 2 substeps theta is 0.75: unscaled, the share read 0.56 for a tie that carries all of it).
+            const bool tieTheta = (rod && (sim.testFlags & HAIR_SIM_TEST_ROD_THETA) != 0u) ||
+                (fast && instance.simScratchBase != HAIR_INVALID_INDEX && (sim.testFlags & HAIR_SIM_TEST_FAST_THETA) != 0u);
+            const float tieThetaScale = tieTheta ? HairThetaOf(substepSeconds) : 1.0f;
+            const float weight = (float)(pointCount - 1u - rig.tiePoint) * length(sim.gravity) * substepSeconds * substepSeconds * tieThetaScale * tieThetaScale;
             InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_TIE_LOAD], (uint)clamp(-clampReaction.y / HAIR_SIM_METRIC_TIE_UNIT + 0.5f, 0.0f, 4.0e6f));
             InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_TIE_WEIGHT], (uint)clamp(weight / HAIR_SIM_METRIC_TIE_UNIT + 0.5f, 0.0f, 4.0e6f));
         }
@@ -329,6 +334,10 @@
         InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_BROAD_GUIDES], 1u);
         InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_BROAD_COLLIDERS], countbits(colliderMask));
         InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_SUBSTEP_BINS + HAIR_SIM_METRIC_SUBSTEP_BIN(substepCount)], 1u);
+        if (advance)
+        {
+            InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_SUBSTEP_SUM], substepCount); // step S18a (frames that take a step only)
+        }
     }
     if (broadCheck)
     {
@@ -366,6 +375,12 @@
     if (clampedPoints != 0u)
     {
         InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_CLAMPED_POINTS], clampedPoints);
+    }
+    if (fast && contactAdmissions != 0u) // step S19c (hair.sim fast_contact_solve): the contacts held, released and the second solves
+    {
+        InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_CONTACT_ADMISSIONS], contactAdmissions);
+        InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_CONTACT_RELEASES], contactReleases);
+        InterlockedAdd(metrics[metricBase + HAIR_SIM_METRIC_CONTACT_RESOLVES], contactResolves);
     }
     if (rod)
     {
@@ -411,6 +426,10 @@
     if (asleep || wasAsleep)
     {
         InterlockedAdd(metrics[metricBase + (asleep ? HAIR_SIM_METRIC_SLEEPING_GUIDES : HAIR_SIM_METRIC_WOKEN_GUIDES)], 1u);
+    }
+    if (!asleep)
+    {
+        metrics[HAIR_SIM_SLEEP_STAMP(sim, instanceIndex)] = sim.frameNumber; // step S19e: the next frame's grid pass splats the instance
     }
     if (promoted)
     {

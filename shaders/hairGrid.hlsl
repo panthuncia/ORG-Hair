@@ -47,6 +47,20 @@
 #include "HairShaders/hairDrag.hlsli"
 #include "HairShaders/hairAir.hlsli"
 
+// Step S19e (hair.sim grid_rest_skip, HAIR_SIM_TEST_GRID_REST_SKIP): no guide of the instance was awake in the frame before, so the clear,
+// splat and measure leave it out. Its grid state keeps an older frame, so the simulate pass finds no grid for it this frame; its air does
+// not read the grid (shielding and a local air field keep the pass), and a reset or rest-measuring frame keeps it.
+bool HairGridResting(HairInstanceGPU instance, HairSimFrameGPU sim, uint instanceIndex)
+{
+    if ((sim.testFlags & HAIR_SIM_TEST_GRID_REST_SKIP) == 0u || (instance.simFlags & (HAIR_SIM_FLAG_RESET | HAIR_SIM_FLAG_GRID_REST)) != 0u ||
+        sim.airShieldScale > 0.0f || (instance.airFieldFlags & HAIR_AIR_FIELD_LIVE) != 0u)
+    {
+        return false;
+    }
+    RWStructuredBuffer<uint> metrics = ResourceDescriptorHeap[HAIR_SIM_METRICS];
+    return metrics[HAIR_SIM_SLEEP_STAMP(sim, instanceIndex)] + 1u < sim.frameNumber;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void HairGridClearCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
@@ -56,6 +70,11 @@ void HairGridClearCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex
     RWStructuredBuffer<uint> grid = ResourceDescriptorHeap[HAIR_SIM_GRID];
     const HairSimGroup group = simGroups[HAIR_SIM_GROUP_FIRST + groupId.x];
     const HairInstanceGPU instance = instances[group.instanceIndex];
+    StructuredBuffer<HairSimFrameGPU> simFrame = ResourceDescriptorHeap[HAIR_SIM_FRAME];
+    if (HairGridResting(instance, simFrame[0], group.instanceIndex))
+    {
+        return;
+    }
     for (uint cell = groupIndex; cell < group.count; cell += 64u)
     {
         const uint row = (instance.gridCellBase + group.firstRank + cell) * HAIR_GRID_CHANNELS;
@@ -85,6 +104,10 @@ void HairGridSplatCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex
     StructuredBuffer<HairSimPreviousRow> simPrevious = ResourceDescriptorHeap[HAIR_SIM_PREVIOUS];
     RWStructuredBuffer<HairGridStateGPU> gridStates = ResourceDescriptorHeap[HAIR_GRID_STATE];
     const HairSimFrameGPU sim = simFrame[0];
+    if (HairGridResting(instance, sim, instanceIndex))
+    {
+        return;
+    }
     // The grid's place this frame: the simulate pass's transform of the entity, the groom's centre through it.
     const OrgInstanceTransform object = HairSimPreviousModel(HairLoadInstanceTransform(instance.perObjectIndex), simPrevious[instanceIndex]);
     const float3 reference = HairGridReferenceVelocity(object.model, object.prevModel, sim.gridFrameSeconds);
@@ -165,9 +188,8 @@ void HairGridSplatCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex
             InterlockedAdd(grid[row + HAIR_GRID_MOMENTUM], asuint(amounts.y));
             InterlockedAdd(grid[row + HAIR_GRID_MOMENTUM + 1u], asuint(amounts.z));
             InterlockedAdd(grid[row + HAIR_GRID_MOMENTUM + 2u], asuint(amounts.w));
-            // Fibre volume in units of a mass unit over the fibre's density: the mass's own number for one material, kept
-            // as its own channel for what changes a point's mass and not its volume (stage 4's wet hair).
-            InterlockedAdd(grid[row + HAIR_GRID_FIBRE_VOLUME], asuint(amounts.x));
+            // (Fibre volume, in units of a mass unit over the fibre's density, is the mass's own number for one material: step S19e reads
+            // it from the mass channel, HAIR_GRID_FIBRE_VOLUME, instead of adding it again.)
             if (orientation)
             {
                 precise const float units = HairVolumeCornerWeight(place.fraction.x, place.fraction.y, place.fraction.z, corner) * massUnits;
@@ -196,6 +218,10 @@ void HairGridMeasureCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupInd
     const uint instanceIndex = group.instanceIndex;
     const HairInstanceGPU instance = instances[instanceIndex];
     const HairSimFrameGPU sim = simFrame[0];
+    if (HairGridResting(instance, sim, instanceIndex))
+    {
+        return; // (step S19e: its grid metrics stay 0 this frame)
+    }
     const bool reset = (instance.simFlags & HAIR_SIM_FLAG_GRID_REST) != 0u;
     const float threshold = sim.gridThreshold * (float)gridStates[instanceIndex].restMassMax;
     // Stage 4 M2: the fastest hair in the grid (the world's velocity), for the air field's sleep.

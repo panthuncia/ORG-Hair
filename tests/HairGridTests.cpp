@@ -76,7 +76,6 @@ namespace {
                         const auto amounts = Amounts(place, corner, point);
                         cells[cell * HAIR_GRID_CHANNELS + HAIR_GRID_MASS] += amounts[0];
                         for (int axis = 0; axis < 3; ++axis) cells[cell * HAIR_GRID_CHANNELS + HAIR_GRID_MOMENTUM + axis] += amounts[1 + axis];
-                        cells[cell * HAIR_GRID_CHANNELS + HAIR_GRID_FIBRE_VOLUME] += amounts[0];
                     }
                 }
             }

@@ -33,12 +33,14 @@ namespace br::hair {
 // field and the porous coupling, stage 4 M3; HairAirFibreTensor) at HAIR_GRID_ORIENTATION, then
 // the fluid velocity (three, M2's local air field: float bits, written by the air passes, hairAir.hlsl, never splatted or
 // cleared; on a staggered grid, the velocity's x, y and z components on the cell's lower x, y and z faces).
+// Step S19e: the fibre volume is the mass's own number while one material fills a grid (no wet hair yet), so it reads the mass
+// channel and the splat adds it once (it was its own channel, the same atomic adds again); the channels after it moved down one.
 #define HAIR_GRID_MASS 0u
 #define HAIR_GRID_MOMENTUM 1u
-#define HAIR_GRID_FIBRE_VOLUME 4u
-#define HAIR_GRID_ORIENTATION 5u
-#define HAIR_GRID_FLUID 11u
-#define HAIR_GRID_CHANNELS 14u
+#define HAIR_GRID_FIBRE_VOLUME HAIR_GRID_MASS
+#define HAIR_GRID_ORIENTATION 4u
+#define HAIR_GRID_FLUID 10u
+#define HAIR_GRID_CHANNELS 13u
 // The channels the grid pass clears each frame: the splatted ones and Q. The fluid's persist with the field.
 #define HAIR_GRID_CLEARED_CHANNELS HAIR_GRID_FLUID
 

@@ -201,7 +201,7 @@ bool SolveRodRestInverse(std::span<const Float3> points, Float3 gravity, Float3 
 // of the joints that bent most are stiffened (Hsu et al. 2023's local stiffening) and it is tried again.
 struct RodStabilitySettings {
     float metresPerUnit = 1.0f;
-    float substepSeconds = 1.0f / 240.0f; // the production substep
+    float substepSeconds = 1.0f / 240.0f; // 4 substeps a 1/60 s step (step S19e: the runtime's base is 2; hair_stress.cs passes its own)
     float releaseSeconds = 0.75f;         // released from the groomed shape at rest
     float perturbSeconds = 0.75f;         // then kicked (`kick` m/s at the tip across the strand, less toward the root)
     float kick = 0.05f;
@@ -241,6 +241,9 @@ RodStabilityResult RodStabilityCheck(std::span<const Float3> points, const RodRe
 // so the walk is repeated until the moves settle. Points 0 and 1 are the root; pinned points need nothing (the walk balances
 // every free point whatever holds the others). At run time each rest offset moves by alpha_i times `bend`, times gravity over
 // the build gravity (HairRodRestShift, with the rod's cap): the same convention as RodRest::bend.
+// Step S18c (`folded`, the default): the solve's rows hold length along their own segment (HairRodShared.h's HairFastFoldConstraint),
+// so J is folded too (M_i -> P_i M_i, P_i = I - t_i t_i^T, t_i the groomed segment's direction) and the move is the across part only,
+// o_i = (P_i - P_{i-1}) + alpha_i P_i mu_i (the along part, the strand's tension, is the stiff length row's): `bend` gets P_i mu_i.
 struct FastRestSettings {
     float metresPerUnit = 1.0f;  // groom-space units to metres
     float bendCompliance = 0.0f; // s^2, the material's at 1 cm (RodCompliancesOf)
@@ -248,6 +251,7 @@ struct FastRestSettings {
     float maxShift = 0.25f;      // a rest offset's move over its segment's length (HAIR_ROD_MAX_REST_SHIFT)
     bool stiffenToBounds = true; // stiffen the rows whose move is past the bound until it fits (as the rod's stiffen_to_bounds)
     int iterations = 12;         // walks at most
+    bool folded = true;          // step S18c: the folded rows (above); false: S17e's
 };
 
 struct FastRestStats {

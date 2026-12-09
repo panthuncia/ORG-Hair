@@ -103,12 +103,20 @@ HAIR_SHARED_INLINE float HairRodBendComplianceOf(float compliance, float segment
 #define HAIR_ROD_MAX_REST_SHIFT 0.25f
 #define HAIR_ROD_MAX_REST_TWIST 0.25f
 
+//
+// Step S19b: the move is across the segment, and the arc bend rows (HairMakeBendRowFold) measure the turn to the goal, l theta, not
+// the move: the goal is turned by atan(t) for a move of t segments, short of the t the rest state asks, and the strands sagged
+// 0.5-0.7 mm on release (the shape pull hid it). So the move is l tan(t) (the series to t^6: 1e-6 at the cap), which turns the
+// goal by t; the cap holds t.
 HAIR_SHARED_INLINE float3 HairRodRestShift(float3 bend, float bendCompliance, float forceScale, float segmentLength)
 {
     const float3 shift = bend * (bendCompliance * forceScale);
     const float size = HAIR_SF_SQRT(HAIR_SF_DOT(shift, shift));
     const float limit = HAIR_ROD_MAX_REST_SHIFT * segmentLength;
-    return size > limit ? shift * (limit / size) : shift;
+    const float t = size > limit ? HAIR_ROD_MAX_REST_SHIFT : size / HAIR_SF_MAX(segmentLength, 1.0e-12f);
+    const float t2 = t * t;
+    const float arc = 1.0f + t2 * (1.0f / 3.0f + t2 * (2.0f / 15.0f + t2 * (17.0f / 315.0f)));
+    return size > limit ? shift * (limit * arc / size) : shift * arc;
 }
 
 HAIR_SHARED_INLINE float HairRodRestTwist(float twist, float twistCompliance, float forceScale)
@@ -247,6 +255,15 @@ HAIR_SHARED_INLINE HairQuat HairRodRootFrame(HairQuat root, float3 rest, float3 
 HAIR_SHARED_INLINE HairQuat HairRodTransportFrame(HairQuat frame, float3 rest, float3 direction)
 {
     return HairQuatNormalize(HairQuatMul(HairQuatBetween(HairQuatRotate(frame, rest), direction), frame));
+}
+
+// Step S19b2 (HairRodFramePredictOf): a frame's turn about its segment from `start` to `end` beyond carrying it there, in radians.
+HAIR_SHARED_INLINE float HairRodFrameTwist(HairQuat start, HairQuat end, float3 rest)
+{
+    const float3 axis = HairQuatRotate(end, rest);
+    const HairQuat turn = HairQuatMul(end, HairQuatConjugate(HairRodTransportFrame(start, rest, axis)));
+    const float sign = turn.w < 0.0f ? -1.0f : 1.0f;
+    return 2.0f * HAIR_ROD_ATAN2(sign * HAIR_SF_DOT(turn.v, axis), sign * turn.w);
 }
 
 // Joint k's twist: frame k's turn about its direction against frame k-1 parallel transported across the joint (the
@@ -926,9 +943,32 @@ HAIR_SHARED_INLINE bool HairBroadOverlap(float3 lowA, float3 highA, float grow, 
 // tip, then tip to root (symmetric Gauss-Seidel). A parent segment of zero length takes its rest direction.
 #define HAIR_FAST_BEND_FACTOR 1.0f       // the bend compliance's calibration (on HairRodBendComplianceOf's): the direct solve's (S17d2)
 #define HAIR_FAST_SWEEP_FACTOR 2.0f      // ... and S17d's symmetric sweep's, the fallback of an instance without scratch rows
-#define HAIR_FAST_STRETCH_PASSES 3u      // collide + exact stretch passes before the last collision and the length pass
+#define HAIR_FAST_STRETCH_PASSES 3u      // collide + exact stretch passes before the last collision and the length pass (S17d's sweep; the most)
+#define HAIR_FAST_DIRECT_STRETCH_PASSES 3u // ... after the direct solve (hair.sim fast_stretch_passes' default; S18c: 1 left resting contacts in a limit cycle)
 #define HAIR_FAST_LEADER_DAMPING 0.9f    // the length pass's velocity correction (Mueller et al. 2012's s_damping)
 #define HAIR_FAST_MAX_REST_SHIFT 0.25f   // step S17e: a sag-free rest offset's move over its segment's length, at most (SolveFastRest's bound)
+
+// Step S19b (docs/hair.md, "The fast solver", the theta step; hair.sim fast_theta and rod_theta): a substep of h takes the solve and the
+// shape pull at theta h, from x + h v + h^2 theta (1 - theta) (g + f) + (theta h)^2 g, f the last substep's constraint acceleration, and
+// ends with v' = (x' - x - h (1 - theta) v) / (theta h). Backward Euler (theta 1) damps a mode of frequency w by about w^2 h^2 / 2 a
+// substep; theta 1/2 + h_ref / (2 h) keeps backward Euler up to h_ref (1/240 s: 4 substeps a 1/60 s step, unchanged) and its damping per
+// unit time at longer substeps (2 substeps: theta 3/4).
+#define HAIR_THETA_REFERENCE_SECONDS (1.0f / 240.0f)
+HAIR_SHARED_INLINE float HairThetaOf(float substepSeconds)
+{
+    return substepSeconds > HAIR_THETA_REFERENCE_SECONDS ? 0.5f + 0.5f * HAIR_THETA_REFERENCE_SECONDS / substepSeconds : 1.0f;
+}
+
+// Step S19b2 (with the rod's theta step, rod_theta): the frames' twist predictor. The rod's frames follow its points a substep behind (the solve
+// holds them fixed, then their update turns them to equilibrium), so a curl rolling back to rest moved a fixed share a substep: an e-folding
+// of about 85 substeps, 0.7 s at 1/120 s, which the rest test froze 0.2 mm short. Each frame, carried onto its segment, is also turned about
+// it by this share of its last substep's twist rate times h: 0 up to the reference substep (4 a frame unchanged), 0.5 from twice it.
+#define HAIR_ROD_FRAME_PREDICT 0.5f
+HAIR_SHARED_INLINE float HairRodFramePredictOf(float substepSeconds)
+{
+    const float share = HAIR_ROD_FRAME_PREDICT * (substepSeconds / HAIR_THETA_REFERENCE_SECONDS - 1.0f);
+    return share < 0.0f ? 0.0f : share > HAIR_ROD_FRAME_PREDICT ? HAIR_ROD_FRAME_PREDICT : share;
+}
 
 // Step S17e: the sag-free rest state's move of point i's rest offset (HairRod.h's SolveFastRest): its multipliers (`bend`, per unit
 // build gravity) times its bend compliance (the solve's, without h^2) and gravity over the build gravity, at most `cap` of its segment.
@@ -1048,6 +1088,42 @@ HAIR_SHARED_INLINE float3 HairFastTurnTVec(float3 d, float3 o, float sOverL, flo
     return v * sOverL - o * (HAIR_SF_DOT(d, v) * invL);
 }
 
+// Step S18c (docs/hair.md, "The fast solver"): stretch folded into the direct solve. Row i's constraint along its own segment's direction
+// t (the point less its parent, before the solve) is the segment's length less its rest length, |x - parent| - L, with that length's
+// gradient (t at the point, -t at the parent, nothing at the grandparent); across t it is the bend constraint as before, P C with P = I - t t^T.
+// So the row is C + t (t.o - L) (t.(x - parent) = |x - parent|), its turn P M (the grandparent's share of the length is 0), and its
+// compliance alpha_b P + alpha_s t t^T: bend across the segment, HAIR_FAST_STRETCH_COMPLIANCE along it. One solve then holds every
+// segment at its rest length to first order (what is left is second order in the substep's turn: the length pass takes it). To second
+// order in the bend the across part is the bend constraint's energy, so the bend's stiffness (S17d2's calibration) is unchanged.
+#define HAIR_FAST_STRETCH_COMPLIANCE 1.0e-9f // s^2 (HAIR_ROD_STRETCH_COMPLIANCE's): nonzero, so rows along collinear segments between pins stay solvable
+// The bend's compliance over h^2 in a folded row, at most: the along part is the difference of two such terms, so float keeps it only to
+// about 1e-7 of them (a test's limp strand, 5.8e7, gave NaN; 1e6 still did on 9 points). At 1e5 that is about 1% of the along part (the
+// point's weights, 1 to 3) and the bend is limp; the Yuksel models' long resampled segments reach 1e3-1e5 at 4 substeps. The sag-free rest
+// offset takes the same capped compliance (HairFastFoldBendCompliance), so the groomed shape stays the fixed point (its multipliers do not
+// depend on the compliance); capping only the solve's moved the Yuksel models' rest 5 mm at 1e3.
+#define HAIR_FAST_FOLD_BEND_MAX 1.0e5f
+HAIR_SHARED_INLINE float HairFastFoldBendCompliance(float bendCompliance, float inverseStepSquared) // s^2: the solve's and the rest offset's
+{
+    const float most = HAIR_FAST_FOLD_BEND_MAX / inverseStepSquared;
+    return bendCompliance < most ? bendCompliance : most;
+}
+
+HAIR_SHARED_INLINE float3 HairFastFoldConstraint(float3 c, float3 o, float3 t, float restLength) // C + t (t.o - L)
+{
+    return c + t * (HAIR_SF_DOT(t, o) - restLength);
+}
+
+HAIR_SHARED_INLINE HairFastMat3 HairFastFoldTurn(HairFastMat3 m, float3 t) // P M = M - t (t^T M)
+{
+    const float3 tm = HairFastMatTVec(m, t);
+    return HairFastMat(m.r0 - tm * t.x, m.r1 - tm * t.y, m.r2 - tm * t.z);
+}
+
+HAIR_SHARED_INLINE float3 HairFastFoldTurnTVec(float3 d, float3 o, float sOverL, float invL, float3 t, float3 v) // (P M)^T v = M^T P v
+{
+    return HairFastTurnTVec(d, o, sOverL, invL, v - t * HAIR_SF_DOT(t, v));
+}
+
 // The system's blocks of row i (weights w: the point, its parent, its grandparent; M: row i's, Mp: row i-1's turn):
 // A_ii = (w + wp + compliance) I + wp (M + M^T) + (wp + wg) M M^T, A_i,i-1 = -wp (I + M) - wg M (I + Mp)^T, A_i,i-2 = wg M.
 // One row of the factorization, in the rod's block Cholesky form (hairRod.hlsli's HairFactorRow4): C2 = A_i,i-2 R_{i-2}^-T,
@@ -1092,16 +1168,61 @@ HAIR_SHARED_INLINE HairFastMat3 HairFastCholeskyInverse(HairFastMat3 s)
     return HairFastMat(HAIR_SF_FLOAT3(q00, 0.0f, 0.0f), HAIR_SF_FLOAT3(q10, q11, 0.0f), HAIR_SF_FLOAT3(q20, q21, q22));
 }
 
+// Step S18c: `axis` t and `axisCompliance` alpha_s give the row the compliance alpha_b I + (alpha_s - alpha_b) t t^T (t 0: alpha_b I).
 HAIR_SHARED_INLINE HairFastFactorRow HairFastFactor(HairFastMat3 turn, HairFastMat3 parentTurn, float selfWeight, float parentWeight, float grandWeight,
-    float compliance, HairFastMat3 q1, HairFastMat3 q2, HairFastMat3 c1Before)
+    float compliance, float3 axis, float axisCompliance, HairFastMat3 q1, HairFastMat3 q2, HairFastMat3 c1Before)
 {
     const HairFastMat3 identity = HairFastMatScaled(1.0f);
-    const HairFastMat3 diagonal = HairFastMatAdd(HairFastMatAdd(HairFastMatScaled(selfWeight + parentWeight + compliance),
-        HairFastMatAdd(turn, HairFastMatTranspose(turn), 1.0f), parentWeight), HairFastMatMulT(turn, turn), parentWeight + grandWeight);
+    const HairFastMat3 diagonal = HairFastMatAdd(HairFastMatAdd(HairFastMatAdd(HairFastMatScaled(selfWeight + parentWeight + compliance),
+        HairFastMatAdd(turn, HairFastMatTranspose(turn), 1.0f), parentWeight), HairFastMatMulT(turn, turn), parentWeight + grandWeight),
+        HairFastMat(axis * axis.x, axis * axis.y, axis * axis.z), axisCompliance - compliance);
     const HairFastMat3 parent = HairFastMatAdd(HairFastMatAdd(HairFastMatScaled(0.0f), HairFastMatAdd(identity, turn, 1.0f), -parentWeight),
         HairFastMatMulT(turn, HairFastMatAdd(identity, parentTurn, 1.0f)), -grandWeight);
     HairFastFactorRow row;
     row.c2 = HairFastMatMulT(HairFastMatAdd(HairFastMatScaled(0.0f), turn, grandWeight), q2);
+    row.c1 = HairFastMatMulT(HairFastMatAdd(parent, HairFastMatMulT(row.c2, c1Before), -1.0f), q1);
+    HairFastMat3 s = HairFastMatAdd(HairFastMatAdd(diagonal, HairFastMatMulT(row.c2, row.c2), -1.0f), HairFastMatMulT(row.c1, row.c1), -1.0f);
+    if (selfWeight + parentWeight + grandWeight == 0.0f)
+    {
+        s = identity;
+    }
+    row.q = HairFastCholeskyInverse(s);
+    return row;
+}
+
+// Step S19c (hair.sim fast_contact_solve; docs/hair.md, "The fast solver"): a point in contact with a collider at the solve's start takes
+// no move along the contact's normal n in the solve: its inverse mass is w (I - n n^T) (n 0: w I, no contact), as the rod's solve filters
+// its contact rows. The blocks above gain rank-one terms: with a = (I + M) n_p, b = M n_g, c = (I + Mp) n_g,
+// A_ii -= w n n^T + wp a a^T + wg b b^T, A_i,i-1 += wp a n_p^T + wg b c^T, A_i,i-2 -= wg b n_g^T.
+HAIR_SHARED_INLINE HairFastMat3 HairFastOuter(float3 a, float3 b, float s) // s a b^T
+{
+    return HairFastMat(b * (a.x * s), b * (a.y * s), b * (a.z * s));
+}
+
+HAIR_SHARED_INLINE float3 HairFastContactWeighted(float3 v, float3 normal, float weight) // w (I - n n^T) v
+{
+    return (v - normal * HAIR_SF_DOT(normal, v)) * weight;
+}
+
+HAIR_SHARED_INLINE HairFastFactorRow HairFastFactorContact(HairFastMat3 turn, HairFastMat3 parentTurn, float selfWeight, float parentWeight, float grandWeight,
+    float3 selfNormal, float3 parentNormal, float3 grandNormal, float compliance, float3 axis, float axisCompliance, HairFastMat3 q1, HairFastMat3 q2,
+    HairFastMat3 c1Before)
+{
+    const HairFastMat3 identity = HairFastMatScaled(1.0f);
+    const float3 a = parentNormal + HairFastMatVec(turn, parentNormal);
+    const float3 b = HairFastMatVec(turn, grandNormal);
+    const float3 c = grandNormal + HairFastMatVec(parentTurn, grandNormal);
+    HairFastMat3 diagonal = HairFastMatAdd(HairFastMatAdd(HairFastMatAdd(HairFastMatScaled(selfWeight + parentWeight + compliance),
+        HairFastMatAdd(turn, HairFastMatTranspose(turn), 1.0f), parentWeight), HairFastMatMulT(turn, turn), parentWeight + grandWeight),
+        HairFastMat(axis * axis.x, axis * axis.y, axis * axis.z), axisCompliance - compliance);
+    diagonal = HairFastMatAdd(HairFastMatAdd(HairFastMatAdd(diagonal, HairFastOuter(selfNormal, selfNormal, selfWeight), -1.0f),
+        HairFastOuter(a, a, parentWeight), -1.0f), HairFastOuter(b, b, grandWeight), -1.0f);
+    HairFastMat3 parent = HairFastMatAdd(HairFastMatAdd(HairFastMatScaled(0.0f), HairFastMatAdd(identity, turn, 1.0f), -parentWeight),
+        HairFastMatMulT(turn, HairFastMatAdd(identity, parentTurn, 1.0f)), -grandWeight);
+    parent = HairFastMatAdd(HairFastMatAdd(parent, HairFastOuter(a, parentNormal, parentWeight), 1.0f), HairFastOuter(b, c, grandWeight), 1.0f);
+    const HairFastMat3 far = HairFastMatAdd(HairFastMatAdd(HairFastMatScaled(0.0f), turn, grandWeight), HairFastOuter(b, grandNormal, grandWeight), -1.0f);
+    HairFastFactorRow row;
+    row.c2 = HairFastMatMulT(far, q2);
     row.c1 = HairFastMatMulT(HairFastMatAdd(parent, HairFastMatMulT(row.c2, c1Before), -1.0f), q1);
     HairFastMat3 s = HairFastMatAdd(HairFastMatAdd(diagonal, HairFastMatMulT(row.c2, row.c2), -1.0f), HairFastMatMulT(row.c1, row.c1), -1.0f);
     if (selfWeight + parentWeight + grandWeight == 0.0f)

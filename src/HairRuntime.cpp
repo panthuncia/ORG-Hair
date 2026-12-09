@@ -98,6 +98,7 @@ struct Asset {
     HairSolver solver = HairSolver::Rod; // step S17b: its instances' solver when attached (hair.load solver)
     std::vector<HairGuidePointRange> guidePointRanges; // by rank: where a guide's points are in an instance's guide state
     std::uint32_t guidePointCount = 0u;                // the guide state rows an instance of this groom needs
+    std::uint32_t longestGuide = 0u;                   // step S18b: the most points a guide has (the fast kernel's lanes)
     // Simulation LOD: the level each guide is simulated from (0 for level 0, level + random offset above), ascending,
     // and the points of the guides up to and including each.
     std::vector<float> guideThresholds;
@@ -1013,7 +1014,7 @@ void HairRuntime::State::RefreshBufferUse()
     Use(kBufferColliderLists, instanceCount * HAIR_MAX_COLLIDERS_PER_INSTANCE);
     bufferUse[kBufferCoverPins].usedRows = coverRows.used; // step S11e
     bufferUse[kBufferCoverPins].highWaterRows = coverRows.highWater;
-    Use(kBufferSimMetrics, sim.enabled ? instanceCount * HAIR_SIM_METRIC_COUNT : 0u);
+    Use(kBufferSimMetrics, sim.enabled ? instanceCount * HAIR_SIM_METRIC_COUNT + capacities.instances : 0u); // step S19e: and the wake stamps
     Use(kBufferSimPrevious, sim.enabled ? instanceCount + colliderEntities.size() : 0u);
     Use(kBufferFrameState, 1u);
     Use(kBufferSimFrame, 1u);
@@ -1094,14 +1095,24 @@ HairRuntime::HairRuntime(HairCapacities capacities)
     if (const char* value = std::getenv("BR_HAIR_ASYNC")) m_state->sim.asyncQueue = std::atoi(value) != 0; // step S14a
     if (const char* value = std::getenv("BR_HAIR_GUIDE_CONTACTS")) m_state->sim.guideContacts = std::atoi(value) != 0; // step S10b
     if (const char* value = std::getenv("BR_HAIR_TEAM_COOPERATIVE")) m_state->sim.teamCooperative = static_cast<std::uint32_t>(std::atoi(value)); // step S12d
-    if (const char* value = std::getenv("BR_HAIR_TEAM_SORT")) m_state->sim.teamSort = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_TEAM_COSTLY")) m_state->sim.teamCostly = static_cast<std::uint32_t>(std::atoi(value));
     if (const char* value = std::getenv("BR_HAIR_TEAM_PARALLEL")) m_state->sim.teamParallel = static_cast<std::uint32_t>(std::atoi(value)); // step S13b
     if (const char* value = std::getenv("BR_HAIR_TEAM_ORDER")) { // steps S16c/S16d
         m_state->sim.teamOrder = std::string_view(value) == "auto" ? HairTeamOrder::Auto : std::atoi(value) != 0 ? HairTeamOrder::On : HairTeamOrder::Off;
     }
     if (const char* value = std::getenv("BR_HAIR_TEAM_RESIDENT_GROUPS")) m_state->sim.teamResidentGroups = static_cast<std::uint32_t>(std::atoi(value)); // step S16d
     if (const char* value = std::getenv("BR_HAIR_FAST_LANES")) m_state->sim.fastLanes = static_cast<std::uint32_t>(std::atoi(value)); // step S17h
+    if (const char* value = std::getenv("BR_HAIR_SUBSTEPS")) m_state->sim.substeps = static_cast<std::uint32_t>(std::atoi(value)); // step S19e
+    if (const char* value = std::getenv("BR_HAIR_FAST_SUBSTEPS")) m_state->sim.fastSubsteps = static_cast<std::uint32_t>(std::atoi(value)); // step S18a
+    if (const char* value = std::getenv("BR_HAIR_FAST_STRETCH_PASSES")) m_state->sim.fastStretchPasses = static_cast<std::uint32_t>(std::atoi(value)); // step S18c
+    if (const char* value = std::getenv("BR_HAIR_RELATIVE_SUBSTEPS")) m_state->sim.relativeSubsteps = std::atoi(value) != 0;
+    if (const char* value = std::getenv("BR_HAIR_FAST_INERTIAL")) m_state->sim.fastInertial = std::atoi(value) != 0; // step S19b
+    if (const char* value = std::getenv("BR_HAIR_FAST_PULL_SOLVE")) m_state->sim.fastPullInSolve = std::atoi(value) != 0;
+    if (const char* value = std::getenv("BR_HAIR_FAST_THETA")) m_state->sim.fastTheta = std::atoi(value) != 0;
+    if (const char* value = std::getenv("BR_HAIR_ROD_PULL_SOLVE")) m_state->sim.rodPullInSolve = std::atoi(value) != 0;
+    if (const char* value = std::getenv("BR_HAIR_ROD_THETA")) m_state->sim.rodTheta = std::atoi(value) != 0;
+    if (const char* value = std::getenv("BR_HAIR_FAST_CONTACT_SOLVE")) m_state->sim.fastContactSolve = std::atoi(value) != 0; // step S19c
+    if (const char* value = std::getenv("BR_HAIR_GRID_GATHER_DISPATCH")) m_state->sim.gridGatherDispatch = std::atoi(value) != 0; // step S18d
+    if (const char* value = std::getenv("BR_HAIR_GRID_REST_SKIP")) m_state->sim.gridRestSkip = std::atoi(value) != 0; // step S19e
     if (const char* compliance = std::getenv("BR_HAIR_ROD_SHAPE_COMPLIANCE")) {
         m_state->sim.rodShapeCompliance = (std::max)(static_cast<float>(std::atof(compliance)), 0.0f);
     }
@@ -1301,6 +1312,7 @@ std::optional<std::uint32_t> HairRuntime::LoadGroom(const HairGroomRequest& requ
         asset.ownGuides = asset.ownGuides || own;
         asset.guidePointRanges.push_back({ asset.guidePointCount, count });
         asset.guidePointCount += count;
+        asset.longestGuide = (std::max)(asset.longestGuide, count);
     }
     for (const HairStrandRecord& strand : groom.strands) asset.maxStrandWidth = (std::max)(asset.maxStrandWidth, strand.width);
     const Float3 boundsMiddle = (groom.boundsMin + groom.boundsMax) * 0.5f;
@@ -1635,6 +1647,8 @@ void HairRuntime::SetSimSettings(const HairSimSettings& settings)
     clamped.shapeCompliance = (std::max)(settings.shapeCompliance, 0.0f);
     clamped.stepSeconds = std::clamp(settings.stepSeconds, 1.0e-3f, 0.1f);
     clamped.substeps = std::clamp(settings.substeps, 1u, 64u);
+    clamped.fastSubsteps = (std::min)(settings.fastSubsteps, 64u); // step S18a (0: substeps)
+    clamped.fastStretchPasses = (std::min)(settings.fastStretchPasses, HAIR_FAST_STRETCH_PASSES); // step S18c
     clamped.maxStepsPerFrame = std::clamp(settings.maxStepsPerFrame, 1u, 16u);
     clamped.gustAmplitude = (std::max)(settings.gustAmplitude, 0.0f);
     clamped.friction = std::clamp(settings.friction, 0.0f, 1.0f);
@@ -3131,10 +3145,11 @@ void HairRuntime::State::CreateBuffers()
         "Hair.ColliderLists");
     created->simFrame = make(kBufferSimFrame, 1u, sizeof(HairSimFrameGPU), false, "Hair.SimFrame");
     created->simMetrics =
-        make(kBufferSimMetrics, capacities.instances * HAIR_SIM_METRIC_COUNT, sizeof(std::uint32_t), true, "Hair.SimMetrics");
+        make(kBufferSimMetrics, capacities.instances * (HAIR_SIM_METRIC_COUNT + 1u), sizeof(std::uint32_t), true, "Hair.SimMetrics"); // step S19e: + wake stamps
     created->simPrevious = make(kBufferSimPrevious, capacities.instances + capacities.colliderEntities, sizeof(XMFLOAT4X4), false, "Hair.SimPrevious");
     created->simScratch = make(kBufferSimScratch, capacities.simScratchRows * kSimScratchStride, 4u * sizeof(float), true, "Hair.SimScratch");
-    created->guideFrames = make(kBufferGuideFrames, capacities.guidePoints * 2u, 4u * sizeof(float), true, "Hair.GuideFrames");
+    // (Step S19b: and a third row a guide row, the theta step's carried acceleration, HairSimFrameGPU::thetaRow on.)
+    created->guideFrames = make(kBufferGuideFrames, capacities.guidePoints * 4u, 4u * sizeof(float), true, "Hair.GuideFrames");
     created->guideRodRest = make(kBufferGuideRodRest, capacities.guideRest, sizeof(HairGuideRodRest), false, "Hair.GuideRodRest");
     created->guideDebug = make(kBufferGuideDebug, capacities.guides, 4u * sizeof(float), true, "Hair.GuideDebug");
     // Step S17e: its second half holds the fast solver's rest rows (HairSimFrameGPU::fastRestRows).
@@ -3679,6 +3694,7 @@ void HairRuntime::State::RequestSimMetricsReadback(const std::shared_ptr<State>&
                 metrics.broadGuides = rows[HAIR_SIM_METRIC_BROAD_GUIDES]; // step S11b
                 metrics.broadColliders = rows[HAIR_SIM_METRIC_BROAD_COLLIDERS];
                 for (std::uint32_t bin = 0u; bin < HAIR_SIM_METRIC_SUBSTEP_BIN_COUNT; ++bin) metrics.substepBins[bin] = rows[HAIR_SIM_METRIC_SUBSTEP_BINS + bin];
+                metrics.substepSum = rows[HAIR_SIM_METRIC_SUBSTEP_SUM]; // step S18a
                 for (std::uint32_t field = 0u; field < HAIR_SIM_METRIC_WORK_FIELDS; ++field) // step S12b
                 {
                     metrics.workMax[field] = rows[HAIR_SIM_METRIC_WORK_MAX + field];
@@ -4979,20 +4995,31 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
         // Step S12d: the team kernel (hairSimulateTeam.hlsli) covers the default rod configuration; what it leaves out takes the
         // inline kernel for the frame: traces, rigs, static friction or friction through the solve, segment contact, the physical
         // drag (air rows, drag in the solve) and guide contacts.
+        // Step S19b: the rod's theta step where its substeps are longer than HairThetaOf's reference (step S19b2: in every rod kernel).
+        plan.rodTheta = plan.rod && state.sim.rodTheta && state.sim.stepSeconds / static_cast<float>(state.sim.substeps) > HAIR_THETA_REFERENCE_SECONDS * 1.001f;
         plan.team = plan.rod && plan.restInline && (state.sim.dispatch == HairSimDispatch::Team || state.sim.dispatch == HairSimDispatch::Split) &&
             state.traceMode == HAIR_SIM_TRACE_MODE_OFF && !rigged &&
             !state.sim.rodStick && !state.sim.rodFrictionSolve && !state.sim.rodSegmentContact && state.sim.dragModel != HairDragModel::Physical &&
             contactInstances == 0u;
-        plan.teamCooperative = state.sim.teamCooperative | ((std::min)(state.sim.teamCostly, 255u) << 8u) | ((std::min)(state.sim.teamParallel, 3u) << 16u) |
-            (state.sim.teamSort ? 0x80000000u : 0u);
+        // (Step S18e: team_sort and team_costly removed; their sort's 8 KiB of group memory cost the default 2-6% in gusts.)
+        plan.teamCooperative = state.sim.teamCooperative | ((std::min)(state.sim.teamParallel, 3u) << 16u);
         plan.teamOrder = plan.team && state.sim.teamOrder == HairTeamOrder::On; // step S16c (auto: below, from the dispatch's groups)
         plan.teamCooperative |= plan.teamOrder ? 1u << 18u : 0u;
         // The frame solver's instances, then (step S9) the far tier's, which the fast solver's entry point takes.
         const auto farTier = [&](std::uint32_t index) { return std::ranges::find(fastInstances, index) != fastInstances.end(); };
+        // Step S18b: the longest guide of each dispatch's instances: the fast kernel keeps a guide's positions in its group's memory, so it
+        // takes at least the lanes a guide that long needs (HAIR_FAST_CHAIN_POINTS).
+        std::uint32_t mainLongest = 0u, fastLongest = 0u;
+        const auto longest = [&](std::uint32_t index) { return state.assets[state.instances[index].info.asset].longestGuide; };
         for (const auto& dispatch : plan.instances) {
             if (dispatch.simulated != 0u && !farTier(dispatch.instanceIndex)) append(dispatch.instanceIndex, 0u, dispatch.simulateGuides);
+            if (dispatch.simulated != 0u) (farTier(dispatch.instanceIndex) ? fastLongest : mainLongest) = (std::max)(
+                farTier(dispatch.instanceIndex) ? fastLongest : mainLongest, longest(dispatch.instanceIndex));
         }
         plan.simulateGroups = static_cast<std::uint32_t>(groups.size());
+        plan.gatherPoints = state.sim.gridGatherDispatch ? (std::max)(mainLongest, fastLongest) : 0u; // step S18d
+        plan.mainLanesLog2 = 0u;
+        while (plan.mainLanesLog2 < 4u && HAIR_FAST_CHAIN_POINTS(plan.mainLanesLog2) < mainLongest) ++plan.mainLanesLog2;
         // Step S16d: team_order auto (the default) sorts only a dispatch with more groups than the GPU holds at once; with fewer, every group
         // is resident from the start and the sort only lengthens the costliest group (S16c, S16d results).
         if (plan.team && state.sim.teamOrder == HairTeamOrder::Auto) {
@@ -5022,10 +5049,12 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
             while (plan.fastLanesLog2 < 4u && (asked != 0u ? (2u << plan.fastLanesLog2) <= asked : (fullest << (plan.fastLanesLog2 + 1u)) <= 64u)) {
                 ++plan.fastLanesLog2;
             }
+            while (plan.fastLanesLog2 < 4u && HAIR_FAST_CHAIN_POINTS(plan.fastLanesLog2) < fastLongest) ++plan.fastLanesLog2; // step S18b
         }
         state.simStatus.fastLanes = 1u << plan.fastLanesLog2;
+        if (!plan.rod && !plan.cosserat && plan.simulateGroups != 0u) state.simStatus.fastLanes = 1u << plan.mainLanesLog2; // step S18b: the fast frame's
         // Step S15a: the split kernels take what the team kernel would, up to HairCapacities::splitGroups groups (else the team kernel);
-        // they take no sorted collision work, cost bins or in-wave passes (team_sort, team_costly, team_parallel).
+        // they take no in-wave passes (team_parallel).
         plan.split = plan.team && state.sim.dispatch == HairSimDispatch::Split && plan.simulateGroups * 64u <= state.capacities.splitGuides;
         if (plan.split) {
             plan.teamCooperative = state.sim.teamCooperative | (plan.teamOrder ? 1u << 18u : 0u); // (step S16c: the guides' order too)
@@ -5120,6 +5149,9 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
     HairSimFrameGPU simFrame{};
     simFrame.stepCount = simSteps;
     simFrame.substeps = state.sim.substeps;
+    simFrame.fastSubsteps = state.sim.fastSubsteps; // step S18a
+    simFrame.fastStretchPasses = state.sim.fastStretchPasses; // step S18c
+    simFrame.thetaRow = 2u * state.capacities.guidePoints; // step S19b: the theta step's rows of Hair.GuideFrames
     simFrame.stepSeconds = state.sim.stepSeconds;
     simFrame.time = static_cast<float>(simTimeBefore);
     simFrame.gravity = state.sim.gravity;
@@ -5139,7 +5171,7 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
     simFrame.solver = static_cast<std::uint32_t>(state.sim.solver);
     simFrame.inertiaScale = state.sim.inertiaScale;
     simFrame.maxSpeed = state.sim.maxSpeed;
-    simFrame.friction = state.sim.friction;
+    simFrame.sleepStampRow = state.capacities.instances * HAIR_SIM_METRIC_COUNT; // step S19e (HAIR_SIM_SLEEP_STAMP)
     simFrame.collisionMargin = state.sim.collisionMargin;
     simFrame.teleportDistance = state.sim.teleportDistance;
     simFrame.promoteSeconds = state.sim.promoteSeconds;
@@ -5188,6 +5220,11 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
         (state.sim.rodGoalOutside ? HAIR_SIM_TEST_GOAL_OUTSIDE : 0u) | (state.sim.rodFrameVelocity ? HAIR_SIM_TEST_FRAME_VELOCITY : 0u) | // step S12a
         (state.sim.rodSegmentContact ? HAIR_SIM_TEST_SEGMENT_CONTACT : 0u) | (state.sim.rodSegmentContactPost ? HAIR_SIM_TEST_SEGMENT_CONTACT_POST : 0u) | // step S12c
         (state.sim.broadCheck ? HAIR_SIM_TEST_BROAD_CHECK : 0u) | // step S11b
+        (state.sim.relativeSubsteps ? HAIR_SIM_TEST_RELATIVE_SUBSTEPS : 0u) | // S18a
+        (state.sim.fastInertial ? HAIR_SIM_TEST_FAST_INERTIAL : 0u) | (state.sim.fastPullInSolve ? HAIR_SIM_TEST_FAST_PULL_SOLVE : 0u) | // S19b
+        (state.sim.fastTheta ? HAIR_SIM_TEST_FAST_THETA : 0u) | (state.sim.rodPullInSolve ? HAIR_SIM_TEST_ROD_PULL_SOLVE : 0u) |
+        (plan.rodTheta ? HAIR_SIM_TEST_ROD_THETA : 0u) | (state.sim.fastContactSolve ? HAIR_SIM_TEST_FAST_CONTACT_SOLVE : 0u) | // S19c
+        (state.sim.gridRestSkip ? HAIR_SIM_TEST_GRID_REST_SKIP : 0u) | // S19e
         // Steps S16b-S16d: the two early-outs only in a frame whose guides are sorted (where the kernel's groups outnumber the GPU's).
         (plan.teamOrder && state.sim.rodFramesSettle ? HAIR_SIM_TEST_FRAMES_SETTLE : 0u) | (plan.teamOrder && state.sim.rodStretchSkip ? HAIR_SIM_TEST_STRETCH_SKIP : 0u);
     upload(state.buffers->simFrame, 0u, &simFrame, sizeof(simFrame));

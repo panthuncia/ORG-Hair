@@ -161,6 +161,8 @@ void HairGuideLevelCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupInde
         InterlockedAdd(metrics[instanceIndex * HAIR_SIM_METRIC_COUNT + HAIR_SIM_METRIC_SLEEPING_EVALUATED], 1u);
         return;
     }
+    // Step S19e: its rows change (evaluated, or a blend), so the next frame's grid pass splats the instance (HAIR_SIM_SLEEP_STAMP).
+    metrics[HAIR_SIM_SLEEP_STAMP(sim, instanceIndex)] = sim.frameNumber;
     float motion = 0.0f;
     float3 rootMotion = float3(0.0f, 0.0f, 0.0f);
     for (uint pointIndex = 0u; pointIndex < pointCount; ++pointIndex)

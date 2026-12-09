@@ -44,7 +44,7 @@ bool SolveFastRest(std::span<const Float3> points, Float3 gravity, Float3 fallba
     const double materialLength = (settings.materialLength > 0.0f ? settings.materialLength : chords / static_cast<double>(n - 1u)) * metres;
     const V3 g = ToV(gravity);
     // By row i: the parent segment's direction and length (groom units), the chord (metres) and the plain rest offset.
-    std::vector<V3> d(n), plain(n), mu(n), shift(n); // shift: the rest offset's move, metres
+    std::vector<V3> d(n), plain(n), mu(n), shift(n), t(n); // shift: the rest offset's move, metres; t: step S18c's fold axis (0: none)
     std::vector<double> l(n, 1.0), chord(n, 0.0);
     for (std::size_t i = 2; i < n; ++i) {
         const V3 parent = ToV(points[i - 1]) - ToV(points[i - 2]);
@@ -52,7 +52,9 @@ bool SolveFastRest(std::span<const Float3> points, Float3 gravity, Float3 fallba
         d[i] = Len(parent) > 0.0 ? parent * (1.0 / Len(parent)) : ToV(HairSfNormalize(fallback, Float3{ 0.0f, 1.0f, 0.0f }));
         plain[i] = ToV(points[i]) - ToV(points[i - 1]);
         chord[i] = Len(plain[i]) * metres;
+        if (settings.folded && Len(plain[i]) > 0.0) t[i] = plain[i] * (1.0 / Len(plain[i]));
     }
+    const auto across = [&](std::size_t i, V3 v) { return v - t[i] * Dot(t[i], v); }; // P_i v (v without the fold)
     const auto alpha = [&](std::size_t i) {
         const float s = stiffness[i] > 0.0f ? stiffness[i] : 1.0f;
         return static_cast<double>(HairRodBendComplianceOf(settings.bendCompliance, static_cast<float>(chord[i]), static_cast<float>(materialLength))) / s;
@@ -62,13 +64,13 @@ bool SolveFastRest(std::span<const Float3> points, Float3 gravity, Float3 fallba
     const auto walk = [&]() {
         for (std::size_t j = n; j-- > 2u;) {
             V3 m = g * -1.0;
-            if (j + 1u < n) m = m + mu[j + 1u] + TurnT(d[j + 1u], offset(j + 1u), l[j + 1u], mu[j + 1u]);
-            if (j + 2u < n) m = m - TurnT(d[j + 2u], offset(j + 2u), l[j + 2u], mu[j + 2u]);
+            if (j + 1u < n) m = m + mu[j + 1u] + TurnT(d[j + 1u], offset(j + 1u), l[j + 1u], across(j + 1u, mu[j + 1u]));
+            if (j + 2u < n) m = m - TurnT(d[j + 2u], offset(j + 2u), l[j + 2u], across(j + 2u, mu[j + 2u]));
             mu[j] = m;
         }
         double change = 0.0;
         for (std::size_t i = 2; i < n; ++i) {
-            const V3 next = mu[i] * alpha(i);
+            const V3 next = across(i, mu[i]) * alpha(i);
             change = std::max(change, Len(next - shift[i]));
             shift[i] = next;
         }
@@ -100,19 +102,20 @@ bool SolveFastRest(std::span<const Float3> points, Float3 gravity, Float3 fallba
             ++stats.stiffenedRows;
             stats.largestFactor = std::max(stats.largestFactor, stiffness[i] / (start[i] > 0.0f ? start[i] : 1.0f));
         }
-        bend[i] = Float3{ static_cast<float>(mu[i].x), static_cast<float>(mu[i].y), static_cast<float>(mu[i].z) };
+        const V3 moved = across(i, mu[i]);
+        bend[i] = Float3{ static_cast<float>(moved.x), static_cast<float>(moved.y), static_cast<float>(moved.z) };
     }
     // What the cap leaves unbalanced: the moves as the runtime takes them (HairRodRestShift), their multipliers, the balance.
     std::vector<V3> held(n);
     for (std::size_t i = 2; i < n; ++i) {
         const Float3 capped = HairFastRestShift(bend[i], static_cast<float>(alpha(i)), 1.0f, static_cast<float>(chord[i]), settings.maxShift);
         shift[i] = ToV(capped);
-        held[i] = alpha(i) > 0.0 ? shift[i] * (1.0 / alpha(i)) : mu[i];
+        held[i] = (alpha(i) > 0.0 ? shift[i] * (1.0 / alpha(i)) : across(i, mu[i])) + t[i] * Dot(t[i], mu[i]); // (the along part: the length row's)
     }
     for (std::size_t j = 2; j < n; ++j) {
         V3 r = held[j] + g;
-        if (j + 1u < n) r = r - held[j + 1u] - TurnT(d[j + 1u], offset(j + 1u), l[j + 1u], held[j + 1u]);
-        if (j + 2u < n) r = r + TurnT(d[j + 2u], offset(j + 2u), l[j + 2u], held[j + 2u]);
+        if (j + 1u < n) r = r - held[j + 1u] - TurnT(d[j + 1u], offset(j + 1u), l[j + 1u], across(j + 1u, held[j + 1u]));
+        if (j + 2u < n) r = r + TurnT(d[j + 2u], offset(j + 2u), l[j + 2u], across(j + 2u, held[j + 2u]));
         stats.forceResidual = std::max(stats.forceResidual, static_cast<float>(Len(r)));
     }
     return true;
