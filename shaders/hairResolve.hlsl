@@ -62,12 +62,12 @@ void HairResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     StructuredBuffer<HairInstanceGPU> instances = ResourceDescriptorHeap[HAIR_INSTANCES];
     const HairInstanceGPU instance = instances[hit.cluster.instanceIndex];
     const float3 normal = HairShadingNormal(hit, camera);
-    // The tangent is here for a hair BSDF. The canonical surface has nowhere to put it: its targets hold one normal, a
-    // roughness and a specular colour, and its two payloads are the coat and fuzz lobes'.
-    const float3 tangent = hit.tangent;
 
-    // An opaque surface without emission or a payload: a rough dielectric with the groom's colour.
+    // An opaque surface without emission or a payload: a rough dielectric with the groom's colour. The host gets the point
+    // and the strand's direction too (a host that evaluates a material there needs them).
     HairSurfaceSample surface;
+    surface.position = hit.position;
+    surface.tangent = hit.tangent;
     surface.baseColor = saturate(instance.baseColor);
     surface.opacity = 1.0f;
     surface.normal = normal;

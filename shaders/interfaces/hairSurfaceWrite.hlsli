@@ -15,6 +15,8 @@
 // One resolved pixel.
 struct HairSurfaceSample
 {
+    float3 position;        // world space, the point the pixel shows
+    float3 tangent;         // world space, unit, along the strand (for a host whose surface or material uses it)
     float3 baseColor;
     float opacity;
     float3 normal;          // world space, unit
