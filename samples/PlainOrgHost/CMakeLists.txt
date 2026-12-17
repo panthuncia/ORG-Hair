@@ -52,9 +52,9 @@ foreach(_hairHostDll WinPixEventRuntime.dll dxcompiler.dll dxil.dll)
             VERBATIM)
     endif()
 endforeach()
-# The DLLs of imported libraries it links (oneTBB, through ORGModuleServices).
+# The DLLs of imported libraries it links (a shared oneTBB, through ORGModuleServices), if any.
 add_custom_command(TARGET HairPlainOrgHost POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_RUNTIME_DLLS:HairPlainOrgHost> "$<TARGET_FILE_DIR:HairPlainOrgHost>"
+    COMMAND "${CMAKE_COMMAND}" -E $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:HairPlainOrgHost>>,copy_if_different,true> $<TARGET_RUNTIME_DLLS:HairPlainOrgHost> "$<TARGET_FILE_DIR:HairPlainOrgHost>"
     COMMAND_EXPAND_LISTS
     VERBATIM)
 if(EXISTS "${_hairHostRuntime}/D3D/D3D12Core.dll")

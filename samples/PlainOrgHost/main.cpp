@@ -26,8 +26,8 @@
 #include "Resources/PixelBuffer.h"
 #include "Resources/TextureDescription.h"
 
-#include <ORGModuleServices/Async/Executor.h>
-#include <ORGModuleServices/Async/ExecutorTaskService.h>
+#include <ORGModuleServices/Async/SchedulerTaskService.h>
+#include <ORGModuleServices/Async/TbbScheduler.h>
 #include <ORGModuleServices/Modules/DefaultModuleHost.h>
 #include <ORGModuleServices/Modules/DefaultModulePipelineService.h>
 #include <ORGModuleServices/Modules/DeviceInfoService.h>
@@ -363,6 +363,7 @@ std::string Narrow(std::wstring_view text)
 std::shared_ptr<org::PixelBuffer> MakeTarget(const char* name, rhi::Format format, unsigned short channels, bool renderTarget)
 {
     org::TextureDescription description;
+    description.contentLifetime = rhi::ContentLifetime::Transient; // the passes write every target each frame
     description.imageDimensions.push_back({ kWidth, kHeight, 0, 0 });
     description.format = format;
     description.channels = channels;
@@ -376,7 +377,7 @@ std::shared_ptr<org::PixelBuffer> MakeTarget(const char* name, rhi::Format forma
 
 std::shared_ptr<org::Buffer> MakeStructured(const char* name, std::uint32_t count, std::uint32_t stride)
 {
-    auto buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(count, stride, false);
+    auto buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(rhi::ContentLifetime::Persistent, count, stride, false);
     buffer->SetName(name);
     buffer->Materialize();
     return buffer;
@@ -868,9 +869,9 @@ int Run(const Options& options)
     int result = kFail;
     std::optional<FrameStatistics> statistics;
     {
-        org::async::Executor executor(2);
+        org::async::TbbScheduler scheduler({ .workers = 2 });
         auto runtime = org::Runtime::Create({ .device = device.Get(), .backend = rhi::Backend::D3D12,
-            .tasks = org::async::CreateExecutorTaskService(executor) });
+            .tasks = org::async::CreateSchedulerTaskService(scheduler) });
 
         // Services: the default host, with the pipeline service and the module's fallback shader interfaces.
         org::modules::DefaultModulePipelineServiceDesc pipelineDesc;
@@ -899,9 +900,9 @@ int Run(const Options& options)
         resources->lighting = MakeStructured("HairHost.Lighting", 1u, sizeof(HairFallbackLightingGPU));
         resources->colorPitch = AlignedPitch(kWidth * 8u);
         resources->depthPitch = AlignedPitch(kWidth * 4u);
-        resources->colorReadback = org::Buffer::CreateShared(rhi::HeapType::Readback, std::uint64_t(resources->colorPitch) * kHeight);
+        resources->colorReadback = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, std::uint64_t(resources->colorPitch) * kHeight);
         resources->colorReadback->SetName("Host.ColorReadback");
-        resources->depthReadback = org::Buffer::CreateShared(rhi::HeapType::Readback, std::uint64_t(resources->depthPitch) * kHeight);
+        resources->depthReadback = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, std::uint64_t(resources->depthPitch) * kHeight);
         resources->depthReadback->SetName("Host.DepthReadback");
 
         // Hair: the runtime over the sample's scene, two instances of one procedural groom, the layered path.
@@ -994,6 +995,7 @@ int Run(const Options& options)
                     SampleFrameData data;
                     data.frames.Put<HairFrame>(std::move(hairFrame));
 
+                    runtime->WakeDeleter(); // frees what earlier frames retired
                     graphHost.ExecuteFrame(&data, [&](org::RenderGraph&) {
                         BUFFER_UPLOAD(&cameraContract, sizeof(cameraContract), org::runtime::UploadTarget::FromShared(resources->camera), 0);
                         BUFFER_UPLOAD(transformRows.data(), sizeof(transformRows), org::runtime::UploadTarget::FromShared(resources->instanceTransforms), 0);
@@ -1027,7 +1029,7 @@ int Run(const Options& options)
         resources.reset();
         (void)device.Get().WaitIdle();
         runtime.reset();
-        executor.Shutdown();
+        scheduler.Shutdown();
     }
     if (!statistics) return kFail;
 

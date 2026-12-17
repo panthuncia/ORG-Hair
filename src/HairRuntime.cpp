@@ -476,7 +476,7 @@ void YawGroom(GroomSource& source, float degrees)
 
 std::shared_ptr<org::Buffer> MakeBuffer(std::uint32_t rows, std::size_t stride, bool unorderedAccess, const char* name)
 {
-    auto buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(rows, static_cast<std::uint32_t>(stride), unorderedAccess);
+    auto buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(rhi::ContentLifetime::Persistent, rows, static_cast<std::uint32_t>(stride), unorderedAccess);
     // Persistent contents: uploaded once, or written in one frame and read in later ones.
     buffer->SetAllowAlias(false);
     buffer->Materialize();
@@ -3222,6 +3222,7 @@ void HairRuntime::State::EnsureVisibilityTarget(std::uint32_t width, std::uint32
     }
     layered = layered || buffers->layer1;
     org::TextureDescription description;
+    description.contentLifetime = rhi::ContentLifetime::Transient; // but for the hints below, which the next frame reads
     description.channels = 2;
     description.format = rhi::Format::R32G32_UInt; // read and written as one uint64_t, as the opaque visibility buffer
     description.hasSRV = description.hasUAV = description.hasNonShaderVisibleUAV = true;
@@ -3254,7 +3255,9 @@ void HairRuntime::State::EnsureVisibilityTarget(std::uint32_t width, std::uint32
         description.format = rhi::Format::R32_UInt;
         replaced->coverageFar = org::PixelBuffer::CreateShared(description);
         replaced->coverageFar->SetName("Hair.CoverageFar");
-        replaced->splitGuess = org::PixelBuffer::CreateShared(description);
+        auto history = description;
+        history.contentLifetime = rhi::ContentLifetime::History;
+        replaced->splitGuess = org::PixelBuffer::CreateShared(history);
         replaced->splitGuess->SetName("Hair.SplitGuess");
         description.channels = 2;
         description.format = rhi::Format::R32G32_UInt;
@@ -3267,6 +3270,7 @@ void HairRuntime::State::EnsureVisibilityTarget(std::uint32_t width, std::uint32
             (height + HAIR_RASTER_TILE_SIZE - 1u) / HAIR_RASTER_TILE_SIZE, 0, 0);
         replaced->occlusionCoarse = org::PixelBuffer::CreateShared(description);
         replaced->occlusionCoarse->SetName("Hair.OcclusionCoarse");
+        description.contentLifetime = rhi::ContentLifetime::History; // the frame a chunk last touched the tile in, and the last frames' depths
         replaced->tileFlags = org::PixelBuffer::CreateShared(description);
         replaced->tileFlags->SetName("Hair.TileFlags");
         replaced->occlusionHint = org::PixelBuffer::CreateShared(description);

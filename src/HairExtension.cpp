@@ -178,7 +178,7 @@ public:
         bool any = false;
         for (const auto& resource : shaderInterface->resources) {
             if (!resource.optional) continue;
-            if (!m_graph->RequestResourcePtr(org::ResourceIdentifier{ resource.name }, true)) return false;
+            if (!m_graph->RequestCurrentResource(org::ResourceIdentifier{ resource.name }, true)) return false;
             any = true;
         }
         return any;
@@ -224,7 +224,7 @@ public:
             // An optional import the host left unbound cannot be looked up.
             if (imports && resource.optional && m_unboundImports && std::ranges::find(*m_unboundImports, resource.name) != m_unboundImports->end())
                 continue;
-            if ((resource.optional || allOptional) && (!m_graph || !m_graph->RequestResourcePtr(identifier, true))) continue;
+            if ((resource.optional || allOptional) && (!m_graph || !m_graph->RequestCurrentResource(identifier, true))) continue;
             if (std::ranges::find(m_declaredNames, resource.name) != m_declaredNames.end()) continue;
             m_declaredNames.push_back(resource.name);
             switch (resource.access) {
