@@ -1,11 +1,11 @@
-#include "Hair/HairFileReader.h"
+#include "ORGHair/HairFileReader.h"
 
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <vector>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -139,4 +139,4 @@ bool LoadHairFile(const std::filesystem::path& path, GroomSource& groom, std::st
     return false;
 }
 
-} // namespace br::hair
+} // namespace org::hair

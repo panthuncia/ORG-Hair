@@ -1,4 +1,4 @@
-#include "Hair/HairExtension.h"
+#include "ORGHair/HairExtension.h"
 
 #include "HairGpuBuffers.h"
 
@@ -32,7 +32,7 @@
 #include <string_view>
 #include <utility>
 
-namespace br::hair {
+namespace org::hair {
 
 struct HairExtension::ShadowMap {
     std::shared_ptr<org::PixelBuffer> staticPages;
@@ -2453,4 +2453,4 @@ void HairExtension::GatherShadowRasterPasses(const HairShadowTargets& targets, c
     inHairScope(org::ExternalPassDesc::Compute("Hair::ShadowRaster", std::make_shared<HairShadowRasterPass>(context, targets)));
 }
 
-} // namespace br::hair
+} // namespace org::hair

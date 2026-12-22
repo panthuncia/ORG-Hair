@@ -27,7 +27,7 @@
 // from the groom's rest space to the world), this frame's and the previous frame's (for the evaluate pass's previous
 // positions). The last point's row holds none.
 
-#include "Hair/HairRodShared.h"
+#include "ORGHair/HairRodShared.h"
 
 #define HAIR_ROD_SCRATCH_STRIDE 13u
 // Step S9: Hair.SimScratch is lent per frame (HairInstanceGPU::simScratchBase): a guide row's scratch is at its row less the

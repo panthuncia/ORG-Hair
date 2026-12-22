@@ -15,11 +15,11 @@
 //   or rest state). Guarded, every substep ends within 1% strain and the curls straighten under the load; four plain
 //   substeps stretch them far past it.
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairRod.h"
-#include "Hair/HairRodCpu.h"
-#include "Hair/HairRodShared.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairRod.h"
+#include "ORGHair/HairRodCpu.h"
+#include "ORGHair/HairRodShared.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,8 +28,8 @@
 #include <iostream>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

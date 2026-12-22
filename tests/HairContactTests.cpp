@@ -5,8 +5,8 @@
 // substep (the integration's choice). Run from HairCoreTests.cpp's main() (HAIR_CONTACT_ONLY=1 alone); every measurement
 // is printed.
 
-#include "Hair/HairContactCpu.h"
-#include "Hair/HairRodCpu.h"
+#include "ORGHair/HairContactCpu.h"
+#include "ORGHair/HairRodCpu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,8 +15,8 @@
 #include <iostream>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

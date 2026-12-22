@@ -1,11 +1,11 @@
 // Alembic importer tests. Run from HairCoreTests.cpp's main(). Every archive is written here with OCurves, in the
 // UE groom schema's units (centimetres), and read back through LoadAlembicGroom.
 
-#include "Hair/AlembicGroomReader.h"
-#include "Hair/GroomBuilder.h"
-#include "Hair/GroomSource.h"
-#include "Hair/HairGPUTypes.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/AlembicGroomReader.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/GroomSource.h"
+#include "ORGHair/HairGPUTypes.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <Alembic/Abc/All.h>
 #include <Alembic/AbcCoreOgawa/All.h>
@@ -21,7 +21,7 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
+using namespace org::hair;
 
 namespace {
 

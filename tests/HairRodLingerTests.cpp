@@ -14,11 +14,11 @@
 // - Entry: a free strand of the radial stress groom in strong gusting wind (the case that tore before the twist row had
 //   its guard): strain, folding, and that nothing becomes non-finite.
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairRod.h"
-#include "Hair/HairRodCpu.h"
-#include "Hair/HairRodShared.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairRod.h"
+#include "ORGHair/HairRodCpu.h"
+#include "ORGHair/HairRodShared.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,8 +29,8 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

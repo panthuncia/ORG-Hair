@@ -1,4 +1,4 @@
-#include "Hair/AlembicGroomReader.h"
+#include "ORGHair/AlembicGroomReader.h"
 
 #include <Alembic/Abc/All.h>
 #include <Alembic/AbcCoreFactory/All.h>
@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -406,4 +406,4 @@ bool LoadAlembicGroom(const std::filesystem::path& path,
     return true;
 }
 
-} // namespace br::hair
+} // namespace org::hair

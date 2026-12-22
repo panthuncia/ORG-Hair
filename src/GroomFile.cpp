@@ -1,10 +1,10 @@
-#include "Hair/GroomFile.h"
+#include "ORGHair/GroomFile.h"
 
 #include <cstring>
 #include <fstream>
 #include <vector>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -146,4 +146,4 @@ bool LoadGroomFile(const std::filesystem::path& path, BuiltGroom& groom, std::st
     return false;
 }
 
-} // namespace br::hair
+} // namespace org::hair

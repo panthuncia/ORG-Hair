@@ -1,6 +1,6 @@
-#include "Hair/HairMeshField.h"
+#include "ORGHair/HairMeshField.h"
 
-#include "Hair/HairMeshFieldShared.h"
+#include "ORGHair/HairMeshFieldShared.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,7 +9,7 @@
 #include <tuple>
 #include <utility>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -570,4 +570,4 @@ ScalpMesh MakeScalpMesh(const MeshFieldMesh& mesh)
     return scalp;
 }
 
-} // namespace br::hair
+} // namespace org::hair

@@ -2,8 +2,8 @@
 // (HairScatterShared.h) and the density volume's arithmetic (HairVolumeShared.h), the texts the shaders compile, compiled
 // here as C++. Run from HairCoreTests.cpp's main(). The numbers the tests print are the ones docs/hair.md quotes.
 
-#include "Hair/HairScatterShared.h"
-#include "Hair/HairVolumeShared.h"
+#include "ORGHair/HairScatterShared.h"
+#include "ORGHair/HairVolumeShared.h"
 
 #include <algorithm>
 #include <array>
@@ -14,7 +14,7 @@
 #include <random>
 #include <vector>
 
-using namespace br::hair;
+using namespace org::hair;
 
 namespace {
 

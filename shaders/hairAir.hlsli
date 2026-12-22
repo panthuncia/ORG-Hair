@@ -3,7 +3,7 @@
 // on a staggered grid in the collective grid's cells (HairAirShared.h):
 // component `axis` of cell (x, y, z) sits on the cell's lower face along that axis, at origin + voxel * ((x, y, z) + 0.5 - 0.5 e_axis).
 
-#include "Hair/HairAirShared.h"
+#include "ORGHair/HairAirShared.h"
 
 // Where a point is among the faces holding component `axis`: the lower corner face's cell and the trilinear fractions. False
 // when a corner is outside the grid (the point is then in the far field, and takes the free air).

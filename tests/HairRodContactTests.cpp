@@ -20,10 +20,10 @@
 //   substep count, and a whole-body turn with hair over the shoulder and down the back.
 // - Crease: a strand lying where the neck meets the shoulders, two contact normals 90 degrees apart.
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairRod.h"
-#include "Hair/HairRodShared.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairRod.h"
+#include "ORGHair/HairRodShared.h"
+#include "ORGHair/ProceduralGroom.h"
 #include "HairCosseratCpu.h"
 #include "HairRodCpu.h"
 
@@ -36,8 +36,8 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

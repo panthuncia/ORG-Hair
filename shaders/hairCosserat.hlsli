@@ -16,7 +16,7 @@
 // Hair.SimScratch rows of a guide row, the cosserat solver's own (HAIR_COSSERAT_SCRATCH_*): its rest state, written at
 // the frame's start (HairCosseratPrepareRest), the substep's inertial target and its last velocity.
 
-#include "Hair/HairCosseratShared.h"
+#include "ORGHair/HairCosseratShared.h"
 
 // Hair.SimScratch's float4 a guide row: the rod's HAIR_ROD_SCRATCH_STRIDE, since step S9 lends the rows per frame in its units
 // (four are used).

@@ -21,11 +21,11 @@
 //      nothing else; a fibre alone is fully exposed, a row of touching fibres seen along the row is not; the groom's measure
 //      does not depend on its guide count, and its guides' exposures average to it.
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairAirShared.h"
-#include "Hair/ProceduralGroom.h"
-#include "Hair/HairDragShared.h"
-#include "Hair/HairRod.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairAirShared.h"
+#include "ORGHair/ProceduralGroom.h"
+#include "ORGHair/HairDragShared.h"
+#include "ORGHair/HairRod.h"
 #include "HairRodCpu.h"
 
 #include <algorithm>
@@ -35,8 +35,8 @@
 #include <iostream>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

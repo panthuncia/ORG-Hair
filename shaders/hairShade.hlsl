@@ -19,7 +19,7 @@
 // every light, and for each of the environment's directions, the vertex marches its instance's volume that way and
 // counts the fibres in between (HairMarchVolume); HairEvaluateBsdf turns the count into the light that still arrives,
 // directly and forward scattered, and adds what the hair around the vertex scatters back (dual scattering,
-// Hair/HairScatterShared.h). The shadow map below is still what opaque geometry casts on hair, and multiplies in. An
+// ORGHair/HairScatterShared.h). The shadow map below is still what opaque geometry casts on hair, and multiplies in. An
 // instance without a volume (the feature off, out of budget) is lit as before: by every light in full.
 //
 // Shadows are looked up at the vertex, moved toward the light by the lookup's own receiver offset (the "normal" it is

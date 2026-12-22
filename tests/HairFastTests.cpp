@@ -2,11 +2,11 @@
 // HAIR_SOLVER_FAST substep). Run from HairCoreTests.cpp's main() (HAIR_FAST_ONLY=1 runs these alone; HAIR_FAST_STUDY=1 prints
 // the calibration and stretch studies instead).
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairFastCpu.h"
-#include "Hair/HairFileReader.h"
-#include "Hair/HairRod.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairFastCpu.h"
+#include "ORGHair/HairFileReader.h"
+#include "ORGHair/HairRod.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <chrono>
@@ -17,8 +17,8 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::fastcpu;
+using namespace org::hair;
+using namespace org::hair::fastcpu;
 
 namespace {
 

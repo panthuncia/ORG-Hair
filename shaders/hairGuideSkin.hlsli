@@ -17,8 +17,8 @@
 #define HAIR_GUIDE_FRAME_BUFFER StructuredBuffer<float4>
 #endif
 
-#include "Hair/HairRodShared.h"
-#include "Hair/HairInterpShared.h"
+#include "ORGHair/HairRodShared.h"
+#include "ORGHair/HairInterpShared.h"
 
 // A strand vertex this frame and in the previous one.
 struct HairEvaluatedPoint

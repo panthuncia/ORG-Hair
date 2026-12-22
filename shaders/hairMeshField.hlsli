@@ -9,7 +9,7 @@
 // header only through a file in HairShaders/). The including file defines HAIR_MESH_FIELDS (StructuredBuffer<uint2>), and for
 // HairMeshSurfaceStep HAIR_MESH_SKINNED (StructuredBuffer<float4>) and HAIR_MESH_TRIANGLES (StructuredBuffer<HairMeshTriangleGPU>).
 
-#include "Hair/HairMeshFieldShared.h"
+#include "ORGHair/HairMeshFieldShared.h"
 
 #ifdef HAIR_MESH_FIELDS // (the field pass includes this file for the shared header alone)
 

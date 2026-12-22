@@ -1,6 +1,6 @@
-#include "Hair/GroomSource.h"
+#include "ORGHair/GroomSource.h"
 
-namespace br::hair {
+namespace org::hair {
 
 std::string ValidateGroomSource(const GroomSource& groom)
 {
@@ -73,4 +73,4 @@ std::string ValidateGroomSource(const GroomSource& groom)
     return {};
 }
 
-} // namespace br::hair
+} // namespace org::hair

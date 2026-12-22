@@ -1,22 +1,22 @@
-#include "Hair/HairRuntime.h"
+#include "ORGHair/HairRuntime.h"
 
-#include "Hair/HairBsdfShared.h"
-#include "Hair/HairContactShared.h"
-#include "Hair/HairGridShared.h"
-#include "Hair/HairRodShared.h"
-#include "Hair/HairScatterShared.h"
+#include "ORGHair/HairBsdfShared.h"
+#include "ORGHair/HairContactShared.h"
+#include "ORGHair/HairGridShared.h"
+#include "ORGHair/HairRodShared.h"
+#include "ORGHair/HairScatterShared.h"
 
 #include "HairGpuBuffers.h"
 
-#include "Hair/AlembicGroomReader.h"
-#include "Hair/GroomBuilder.h"
-#include "Hair/GroomFile.h"
-#include "Hair/GroomRig.h"
-#include "Hair/HairFileReader.h"
-#include "Hair/HairMeshField.h"
-#include "Hair/HairMeshFieldShared.h"
+#include "ORGHair/AlembicGroomReader.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/GroomFile.h"
+#include "ORGHair/GroomRig.h"
+#include "ORGHair/HairFileReader.h"
+#include "ORGHair/HairMeshField.h"
+#include "ORGHair/HairMeshFieldShared.h"
 
-#include "Hair/HairSceneSource.h"
+#include "ORGHair/HairSceneSource.h"
 
 // Scene access goes through IHairSceneSource only; these are the render side's (device, readback, upscaler, shadow map).
 #include <ORGModuleServices/Modules/DeviceInfoService.h>
@@ -40,7 +40,7 @@
 #include <span>
 #include <utility>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -1040,80 +1040,80 @@ HairRuntime::HairRuntime(HairCapacities capacities)
     : m_state(std::make_shared<State>())
 {
     m_state->capacities = capacities;
-    // For A/B runs of tools that do not name a rasterizer: BR_HAIR_RASTER=direct starts with the direct one.
-    if (const char* raster = std::getenv("BR_HAIR_RASTER")) {
+    // For A/B runs of tools that do not name a rasterizer: ORGHAIR_RASTER=direct starts with the direct one.
+    if (const char* raster = std::getenv("ORGHAIR_RASTER")) {
         if (std::string_view(raster) == "direct") m_state->render.raster = HairRasterMode::Direct;
         if (std::string_view(raster) == "culled") m_state->render.raster = HairRasterMode::Culled;
     }
-    // Likewise for the solver: BR_HAIR_SOLVER=fast starts with the fast solver (scenarios that do not name one; step S17c: "current",
+    // Likewise for the solver: ORGHAIR_SOLVER=fast starts with the fast solver (scenarios that do not name one; step S17c: "current",
     // its name before, too).
-    if (const char* solver = std::getenv("BR_HAIR_SOLVER")) {
+    if (const char* solver = std::getenv("ORGHAIR_SOLVER")) {
         if (std::string_view(solver) == "fast" || std::string_view(solver) == "current") m_state->sim.solver = HairSolver::Fast;
         if (std::string_view(solver) == "rod") m_state->sim.solver = HairSolver::Rod;
         if (std::string_view(solver) == "cosserat") m_state->sim.solver = HairSolver::Cosserat;
     }
     // The cosserat solver's sweeps and settings likewise (for sweeps over runs of scenarios that do not name them).
-    if (const char* value = std::getenv("BR_HAIR_COSSERAT_ITERATIONS")) {
+    if (const char* value = std::getenv("ORGHAIR_COSSERAT_ITERATIONS")) {
         m_state->sim.cosseratIterations = static_cast<std::uint32_t>(std::clamp(std::atoi(value), 1, 64));
     }
-    if (const char* value = std::getenv("BR_HAIR_COSSERAT_STRETCH_RATIO")) {
+    if (const char* value = std::getenv("ORGHAIR_COSSERAT_STRETCH_RATIO")) {
         m_state->sim.cosseratStretchRatio = (std::max)(static_cast<float>(std::atof(value)), 1.0e-4f);
     }
-    if (const char* value = std::getenv("BR_HAIR_COSSERAT_STRETCH_PASSES")) {
+    if (const char* value = std::getenv("ORGHAIR_COSSERAT_STRETCH_PASSES")) {
         m_state->sim.cosseratStretchPasses = static_cast<std::uint32_t>(std::clamp(std::atoi(value), 0, 3));
     }
-    if (const char* value = std::getenv("BR_HAIR_COSSERAT_SAG_FREE")) m_state->sim.cosseratSagFree = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_COSSERAT_FUSED")) m_state->sim.cosseratFused = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_COSSERAT_SHAPE_COMPLIANCE")) {
+    if (const char* value = std::getenv("ORGHAIR_COSSERAT_SAG_FREE")) m_state->sim.cosseratSagFree = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_COSSERAT_FUSED")) m_state->sim.cosseratFused = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_COSSERAT_SHAPE_COMPLIANCE")) {
         m_state->sim.cosseratShapeCompliance = (std::max)(static_cast<float>(std::atof(value)), 0.0f);
     }
-    if (const char* compliance = std::getenv("BR_HAIR_ROD_BEND_COMPLIANCE")) {
+    if (const char* compliance = std::getenv("ORGHAIR_ROD_BEND_COMPLIANCE")) {
         m_state->sim.rodBendCompliance = (std::max)(static_cast<float>(std::atof(compliance)), 0.0f);
     }
-    if (const char* value = std::getenv("BR_HAIR_ROD_STICK")) m_state->sim.rodStick = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_PGI")) m_state->sim.pgi = std::atoi(value) != 0; // step S8b
-    // Step S9: BR_HAIR_TIERS=0 starts with every instance in the near tier, BR_HAIR_SLEEP=0 with no guide sleeping.
-    if (const char* value = std::getenv("BR_HAIR_PGI_FAST")) m_state->sim.pgiFast = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_TIERS")) m_state->sim.tiers = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_SLEEP")) m_state->sim.sleepSpeed = std::atoi(value) != 0 ? m_state->sim.sleepSpeed : 0.0f;
-    if (const char* value = std::getenv("BR_HAIR_ROD_FRICTION_SOLVE")) m_state->sim.rodFrictionSolve = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_ROD_GUARDED")) m_state->sim.rodGuarded = std::atoi(value) != 0; // step S10a
-    if (const char* value = std::getenv("BR_HAIR_ROD_FIELD_FACES")) m_state->sim.rodFieldFaces = std::atoi(value) != 0; // step S10e
-    if (const char* value = std::getenv("BR_HAIR_ROD_GOAL_OUTSIDE")) m_state->sim.rodGoalOutside = std::atoi(value) != 0; // step S12a
-    if (const char* value = std::getenv("BR_HAIR_ROD_SEGMENT_CONTACT")) m_state->sim.rodSegmentContact = std::atoi(value) != 0; // step S12c
-    if (const char* value = std::getenv("BR_HAIR_ROD_FRAME_VELOCITY")) m_state->sim.rodFrameVelocity = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_ROD_FRAMES_SETTLE")) m_state->sim.rodFramesSettle = std::atoi(value) != 0; // steps S16b/S16c
-    if (const char* value = std::getenv("BR_HAIR_ROD_STRETCH_SKIP")) m_state->sim.rodStretchSkip = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_BROAD_CHECK")) m_state->sim.broadCheck = std::atoi(value) != 0; // step S11b
-    if (const char* value = std::getenv("BR_HAIR_DISPATCH")) { // step S11c
+    if (const char* value = std::getenv("ORGHAIR_ROD_STICK")) m_state->sim.rodStick = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_PGI")) m_state->sim.pgi = std::atoi(value) != 0; // step S8b
+    // Step S9: ORGHAIR_TIERS=0 starts with every instance in the near tier, ORGHAIR_SLEEP=0 with no guide sleeping.
+    if (const char* value = std::getenv("ORGHAIR_PGI_FAST")) m_state->sim.pgiFast = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_TIERS")) m_state->sim.tiers = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_SLEEP")) m_state->sim.sleepSpeed = std::atoi(value) != 0 ? m_state->sim.sleepSpeed : 0.0f;
+    if (const char* value = std::getenv("ORGHAIR_ROD_FRICTION_SOLVE")) m_state->sim.rodFrictionSolve = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_ROD_GUARDED")) m_state->sim.rodGuarded = std::atoi(value) != 0; // step S10a
+    if (const char* value = std::getenv("ORGHAIR_ROD_FIELD_FACES")) m_state->sim.rodFieldFaces = std::atoi(value) != 0; // step S10e
+    if (const char* value = std::getenv("ORGHAIR_ROD_GOAL_OUTSIDE")) m_state->sim.rodGoalOutside = std::atoi(value) != 0; // step S12a
+    if (const char* value = std::getenv("ORGHAIR_ROD_SEGMENT_CONTACT")) m_state->sim.rodSegmentContact = std::atoi(value) != 0; // step S12c
+    if (const char* value = std::getenv("ORGHAIR_ROD_FRAME_VELOCITY")) m_state->sim.rodFrameVelocity = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_ROD_FRAMES_SETTLE")) m_state->sim.rodFramesSettle = std::atoi(value) != 0; // steps S16b/S16c
+    if (const char* value = std::getenv("ORGHAIR_ROD_STRETCH_SKIP")) m_state->sim.rodStretchSkip = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_BROAD_CHECK")) m_state->sim.broadCheck = std::atoi(value) != 0; // step S11b
+    if (const char* value = std::getenv("ORGHAIR_DISPATCH")) { // step S11c
         const std::string_view text(value);
         m_state->sim.dispatch = text == "ranks" ? HairSimDispatch::Ranks : text == "team" ? HairSimDispatch::Team :
             text == "split" ? HairSimDispatch::Split : HairSimDispatch::Inline;
     }
-    if (const char* value = std::getenv("BR_HAIR_SPLIT_ROUNDS")) m_state->sim.splitRounds = static_cast<std::uint32_t>(std::atoi(value)); // step S15a
-    if (const char* value = std::getenv("BR_HAIR_SPLIT_ADAPTIVE")) m_state->sim.splitAdaptive = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_ASYNC")) m_state->sim.asyncQueue = std::atoi(value) != 0; // step S14a
-    if (const char* value = std::getenv("BR_HAIR_GUIDE_CONTACTS")) m_state->sim.guideContacts = std::atoi(value) != 0; // step S10b
-    if (const char* value = std::getenv("BR_HAIR_TEAM_COOPERATIVE")) m_state->sim.teamCooperative = static_cast<std::uint32_t>(std::atoi(value)); // step S12d
-    if (const char* value = std::getenv("BR_HAIR_TEAM_PARALLEL")) m_state->sim.teamParallel = static_cast<std::uint32_t>(std::atoi(value)); // step S13b
-    if (const char* value = std::getenv("BR_HAIR_TEAM_ORDER")) { // steps S16c/S16d
+    if (const char* value = std::getenv("ORGHAIR_SPLIT_ROUNDS")) m_state->sim.splitRounds = static_cast<std::uint32_t>(std::atoi(value)); // step S15a
+    if (const char* value = std::getenv("ORGHAIR_SPLIT_ADAPTIVE")) m_state->sim.splitAdaptive = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_ASYNC")) m_state->sim.asyncQueue = std::atoi(value) != 0; // step S14a
+    if (const char* value = std::getenv("ORGHAIR_GUIDE_CONTACTS")) m_state->sim.guideContacts = std::atoi(value) != 0; // step S10b
+    if (const char* value = std::getenv("ORGHAIR_TEAM_COOPERATIVE")) m_state->sim.teamCooperative = static_cast<std::uint32_t>(std::atoi(value)); // step S12d
+    if (const char* value = std::getenv("ORGHAIR_TEAM_PARALLEL")) m_state->sim.teamParallel = static_cast<std::uint32_t>(std::atoi(value)); // step S13b
+    if (const char* value = std::getenv("ORGHAIR_TEAM_ORDER")) { // steps S16c/S16d
         m_state->sim.teamOrder = std::string_view(value) == "auto" ? HairTeamOrder::Auto : std::atoi(value) != 0 ? HairTeamOrder::On : HairTeamOrder::Off;
     }
-    if (const char* value = std::getenv("BR_HAIR_TEAM_RESIDENT_GROUPS")) m_state->sim.teamResidentGroups = static_cast<std::uint32_t>(std::atoi(value)); // step S16d
-    if (const char* value = std::getenv("BR_HAIR_FAST_LANES")) m_state->sim.fastLanes = static_cast<std::uint32_t>(std::atoi(value)); // step S17h
-    if (const char* value = std::getenv("BR_HAIR_SUBSTEPS")) m_state->sim.substeps = static_cast<std::uint32_t>(std::atoi(value)); // step S19e
-    if (const char* value = std::getenv("BR_HAIR_FAST_SUBSTEPS")) m_state->sim.fastSubsteps = static_cast<std::uint32_t>(std::atoi(value)); // step S18a
-    if (const char* value = std::getenv("BR_HAIR_FAST_STRETCH_PASSES")) m_state->sim.fastStretchPasses = static_cast<std::uint32_t>(std::atoi(value)); // step S18c
-    if (const char* value = std::getenv("BR_HAIR_RELATIVE_SUBSTEPS")) m_state->sim.relativeSubsteps = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_FAST_INERTIAL")) m_state->sim.fastInertial = std::atoi(value) != 0; // step S19b
-    if (const char* value = std::getenv("BR_HAIR_FAST_PULL_SOLVE")) m_state->sim.fastPullInSolve = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_FAST_THETA")) m_state->sim.fastTheta = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_ROD_PULL_SOLVE")) m_state->sim.rodPullInSolve = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_ROD_THETA")) m_state->sim.rodTheta = std::atoi(value) != 0;
-    if (const char* value = std::getenv("BR_HAIR_FAST_CONTACT_SOLVE")) m_state->sim.fastContactSolve = std::atoi(value) != 0; // step S19c
-    if (const char* value = std::getenv("BR_HAIR_GRID_GATHER_DISPATCH")) m_state->sim.gridGatherDispatch = std::atoi(value) != 0; // step S18d
-    if (const char* value = std::getenv("BR_HAIR_GRID_REST_SKIP")) m_state->sim.gridRestSkip = std::atoi(value) != 0; // step S19e
-    if (const char* compliance = std::getenv("BR_HAIR_ROD_SHAPE_COMPLIANCE")) {
+    if (const char* value = std::getenv("ORGHAIR_TEAM_RESIDENT_GROUPS")) m_state->sim.teamResidentGroups = static_cast<std::uint32_t>(std::atoi(value)); // step S16d
+    if (const char* value = std::getenv("ORGHAIR_FAST_LANES")) m_state->sim.fastLanes = static_cast<std::uint32_t>(std::atoi(value)); // step S17h
+    if (const char* value = std::getenv("ORGHAIR_SUBSTEPS")) m_state->sim.substeps = static_cast<std::uint32_t>(std::atoi(value)); // step S19e
+    if (const char* value = std::getenv("ORGHAIR_FAST_SUBSTEPS")) m_state->sim.fastSubsteps = static_cast<std::uint32_t>(std::atoi(value)); // step S18a
+    if (const char* value = std::getenv("ORGHAIR_FAST_STRETCH_PASSES")) m_state->sim.fastStretchPasses = static_cast<std::uint32_t>(std::atoi(value)); // step S18c
+    if (const char* value = std::getenv("ORGHAIR_RELATIVE_SUBSTEPS")) m_state->sim.relativeSubsteps = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_FAST_INERTIAL")) m_state->sim.fastInertial = std::atoi(value) != 0; // step S19b
+    if (const char* value = std::getenv("ORGHAIR_FAST_PULL_SOLVE")) m_state->sim.fastPullInSolve = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_FAST_THETA")) m_state->sim.fastTheta = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_ROD_PULL_SOLVE")) m_state->sim.rodPullInSolve = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_ROD_THETA")) m_state->sim.rodTheta = std::atoi(value) != 0;
+    if (const char* value = std::getenv("ORGHAIR_FAST_CONTACT_SOLVE")) m_state->sim.fastContactSolve = std::atoi(value) != 0; // step S19c
+    if (const char* value = std::getenv("ORGHAIR_GRID_GATHER_DISPATCH")) m_state->sim.gridGatherDispatch = std::atoi(value) != 0; // step S18d
+    if (const char* value = std::getenv("ORGHAIR_GRID_REST_SKIP")) m_state->sim.gridRestSkip = std::atoi(value) != 0; // step S19e
+    if (const char* compliance = std::getenv("ORGHAIR_ROD_SHAPE_COMPLIANCE")) {
         m_state->sim.rodShapeCompliance = (std::max)(static_cast<float>(std::atof(compliance)), 0.0f);
     }
     m_state->guideRows.Reset(capacities.guidePoints);
@@ -5391,4 +5391,4 @@ void HairRuntime::State::RequestSplitReadback(const std::shared_ptr<State>& self
     });
 }
 
-} // namespace br::hair
+} // namespace org::hair

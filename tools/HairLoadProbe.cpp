@@ -1,15 +1,15 @@
 // Reproduce the distributed-load experiment in docs/hair.md. Optional argument: Yuksel wCurly.hair.
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairFileReader.h"
-#include "Hair/HairRodCpu.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairFileReader.h"
+#include "ORGHair/HairRodCpu.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <array>
 #include <chrono>
 #include <stdexcept>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 constexpr int frames = 30;

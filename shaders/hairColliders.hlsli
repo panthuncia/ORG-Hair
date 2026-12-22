@@ -5,7 +5,7 @@
 // writes each one's HairColliderStateGPU this frame; an instance names its own in Hair.ColliderLists. Include after
 // hairCommon.hlsli.
 
-#include "Hair/HairRodShared.h"
+#include "ORGHair/HairRodShared.h"
 
 // Step S11a: whether a transform differs at all from its previous one (bitwise, row by row).
 bool HairTransformMoved(float4x4 transform, float4x4 previousTransform)

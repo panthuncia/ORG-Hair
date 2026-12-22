@@ -1,6 +1,6 @@
-#include "Hair/HairFallbackInterfaces.h"
+#include "ORGHair/HairFallbackInterfaces.h"
 
-#include "Hair/HairExtension.h"
+#include "ORGHair/HairExtension.h"
 
 #include <ORGModuleServices/Modules/ShaderInterfaceService.h>
 #include <ORGModuleServices/Programs/ShaderIncludePrefixes.h>
@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -62,4 +62,4 @@ void RegisterFallbackHairShaderInterfaces(org::modules::IShaderInterfaceService&
     Register(interfaces, kHairSurfaceReadInterface, "HairHost/hairSurfaceRead.hlsli", {});
 }
 
-} // namespace br::hair
+} // namespace org::hair

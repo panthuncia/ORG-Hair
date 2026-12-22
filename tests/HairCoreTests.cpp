@@ -1,8 +1,8 @@
-#include "Hair/GroomSource.h"
-#include "Hair/HairFileReader.h"
-#include "Hair/HairGPUTypes.h"
-#include "Hair/HairRodCpu.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomSource.h"
+#include "ORGHair/HairFileReader.h"
+#include "ORGHair/HairGPUTypes.h"
+#include "ORGHair/HairRodCpu.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <array>
@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-using namespace br::hair;
+using namespace org::hair;
 
 int RunGroomBuilderTests(); // GroomBuilderTests.cpp; returns its failed check count
 int RunAlembicGroomTests(); // AlembicGroomTests.cpp; likewise
@@ -655,9 +655,9 @@ int main(int argc, char** argv)
         return 2;
     }
     // Step S4c's options on for every CPU rod test (HairRodCpu.h's RodSettings defaults): contact admission, fold-aware bend.
-    br::hair::rodcpu::g_defaultFriction = std::getenv("HAIR_ROD_TEST_FRICTION") != nullptr && std::atoi(std::getenv("HAIR_ROD_TEST_FRICTION")) != 0;
-    if (const char* v = std::getenv("HAIR_ROD_TEST_PULL_SOLVE")) br::hair::rodcpu::g_defaultPullSolve = std::atoi(v) != 0; // (step S19b: on by default)
-    if (const char* v = std::getenv("HAIR_ROD_TEST_TWIST_RATIO")) br::hair::rodcpu::g_defaultTwistRatio = static_cast<float>(std::atof(v));
+    org::hair::rodcpu::g_defaultFriction = std::getenv("HAIR_ROD_TEST_FRICTION") != nullptr && std::atoi(std::getenv("HAIR_ROD_TEST_FRICTION")) != 0;
+    if (const char* v = std::getenv("HAIR_ROD_TEST_PULL_SOLVE")) org::hair::rodcpu::g_defaultPullSolve = std::atoi(v) != 0; // (step S19b: on by default)
+    if (const char* v = std::getenv("HAIR_ROD_TEST_TWIST_RATIO")) org::hair::rodcpu::g_defaultTwistRatio = static_cast<float>(std::atof(v));
     if (std::getenv("HAIR_ROD_S4C_ONLY") != nullptr) {
         // Step S4c's contact admission and fold tests alone (HairRodLingerTests.cpp).
         const int failures = RunHairRodLingerTests();

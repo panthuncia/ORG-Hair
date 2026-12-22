@@ -36,11 +36,11 @@
 #include <ORGModuleServices/Modules/SceneContracts.h>
 #include <ORGModuleServices/ShaderCompiler.h>
 
-#include "Hair/HairExtension.h"
-#include "Hair/HairFallbackInterfaces.h"
-#include "Hair/HairRuntime.h"
-#include "Hair/HairSceneSource.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/HairExtension.h"
+#include "ORGHair/HairFallbackInterfaces.h"
+#include "ORGHair/HairRuntime.h"
+#include "ORGHair/HairSceneSource.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <rhi.h>
 
@@ -82,7 +82,7 @@ __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D\\";
 
 namespace {
 
-using namespace br::hair;
+using namespace org::hair;
 namespace scene = org::modules::scene;
 using DirectX::XMMATRIX;
 

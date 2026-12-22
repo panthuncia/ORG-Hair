@@ -4,11 +4,11 @@
 // removed mid-run, sliding against friction, and the free-tie formulations compared. Run from HairCoreTests.cpp's main()
 // (HAIR_TIE_ONLY=1 alone; HAIR_TIE_VERBOSE=1 prints every measurement).
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/GroomFile.h"
-#include "Hair/GroomRig.h"
-#include "Hair/HairRodCpu.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/GroomFile.h"
+#include "ORGHair/GroomRig.h"
+#include "ORGHair/HairRodCpu.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <bit>
@@ -20,8 +20,8 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

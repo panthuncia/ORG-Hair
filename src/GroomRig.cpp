@@ -1,4 +1,4 @@
-#include "Hair/GroomRig.h"
+#include "ORGHair/GroomRig.h"
 
 #include <nlohmann/json.hpp>
 
@@ -8,7 +8,7 @@
 #include <sstream>
 #include <stdexcept>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -201,4 +201,4 @@ bool LoadGroomRigFile(const std::filesystem::path& path, GroomSource& source, st
     return ReadGroomRig(text.str(), source, error);
 }
 
-} // namespace br::hair
+} // namespace org::hair

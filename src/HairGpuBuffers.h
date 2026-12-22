@@ -6,7 +6,7 @@
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
 
-namespace br::hair {
+namespace org::hair {
 
 // The plugin's pooled buffers (HairCapacities rows each) and the hair visibility target. The groom arrays hold every
 // loaded asset back to back; a HairInstanceGPU names an asset's rows by their bases. The struct is replaced, not edited,
@@ -146,4 +146,4 @@ struct HairGpuBuffers {
     std::uint32_t visibilityHeight = 0u;
 };
 
-} // namespace br::hair
+} // namespace org::hair

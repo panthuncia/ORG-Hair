@@ -30,35 +30,35 @@ if(COMMAND basicrenderer_use_release_library_for_debug)
 endif()
 
 add_library(HairCore STATIC
-    include/Hair/AlembicGroomReader.h
-    include/Hair/GroomBuilder.h
-    include/Hair/GroomFile.h
-    include/Hair/GroomRig.h
-    include/Hair/GroomSource.h
-    include/Hair/GroomVariation.h
-    include/Hair/HairAirShared.h
-    include/Hair/HairBendRowShared.h
-    include/Hair/HairBsdfShared.h
-    include/Hair/HairContactCpu.h
-    include/Hair/HairContactShared.h
-    include/Hair/HairCosseratShared.h
-    include/Hair/HairDragShared.h
-    include/Hair/HairFastCpu.h
-    include/Hair/HairFileReader.h
-    include/Hair/HairGridShared.h
-    include/Hair/HairScatterShared.h
-    include/Hair/HairVolumeShared.h
-    include/Hair/HairGPUTypes.h
-    include/Hair/HairInterpShared.h
-    include/Hair/HairLod.h
-    include/Hair/HairLodShared.h
-    include/Hair/HairMath.h
-    include/Hair/HairMeshField.h
-    include/Hair/HairMeshFieldShared.h
-    include/Hair/HairRod.h
-    include/Hair/HairRodCpu.h
-    include/Hair/HairRodShared.h
-    include/Hair/ProceduralGroom.h
+    include/ORGHair/AlembicGroomReader.h
+    include/ORGHair/GroomBuilder.h
+    include/ORGHair/GroomFile.h
+    include/ORGHair/GroomRig.h
+    include/ORGHair/GroomSource.h
+    include/ORGHair/GroomVariation.h
+    include/ORGHair/HairAirShared.h
+    include/ORGHair/HairBendRowShared.h
+    include/ORGHair/HairBsdfShared.h
+    include/ORGHair/HairContactCpu.h
+    include/ORGHair/HairContactShared.h
+    include/ORGHair/HairCosseratShared.h
+    include/ORGHair/HairDragShared.h
+    include/ORGHair/HairFastCpu.h
+    include/ORGHair/HairFileReader.h
+    include/ORGHair/HairGridShared.h
+    include/ORGHair/HairScatterShared.h
+    include/ORGHair/HairVolumeShared.h
+    include/ORGHair/HairGPUTypes.h
+    include/ORGHair/HairInterpShared.h
+    include/ORGHair/HairLod.h
+    include/ORGHair/HairLodShared.h
+    include/ORGHair/HairMath.h
+    include/ORGHair/HairMeshField.h
+    include/ORGHair/HairMeshFieldShared.h
+    include/ORGHair/HairRod.h
+    include/ORGHair/HairRodCpu.h
+    include/ORGHair/HairRodShared.h
+    include/ORGHair/ProceduralGroom.h
     src/AlembicGroomReader.cpp
     src/GroomBuilder.cpp
     src/GroomFile.cpp
@@ -148,14 +148,14 @@ target_link_libraries(HairGroomCheck PRIVATE HairCore)
 
 # The module: runtime, frame graph extension and control commands. It reaches its host only through OpenRenderGraph
 # (IRenderGraphExtension, ModuleBindings) and ORGModuleServices (org::modules services, shader interfaces), and the scene
-# through IHairSceneSource (include/Hair/HairSceneSource.h).
+# through IHairSceneSource (include/ORGHair/HairSceneSource.h).
 add_library(HairModule STATIC
-    include/Hair/HairCommands.h
-    include/Hair/HairExtension.h
-    include/Hair/HairFallbackInterfaces.h
-    include/Hair/HairRuntime.h
-    include/Hair/HairRuntimeGPUTypes.h
-    include/Hair/HairSceneSource.h
+    include/ORGHair/HairCommands.h
+    include/ORGHair/HairExtension.h
+    include/ORGHair/HairFallbackInterfaces.h
+    include/ORGHair/HairRuntime.h
+    include/ORGHair/HairRuntimeGPUTypes.h
+    include/ORGHair/HairSceneSource.h
     src/HairCommands.cpp
     src/HairExtension.cpp
     src/HairFallbackInterfaces.cpp
@@ -169,13 +169,13 @@ target_link_libraries(HairModule PUBLIC HairCore ORGModuleServices::ORGModuleSer
 
 # The shaders are compiled at run time by the host, from a directory it chooses:
 #   <dir>/            the module's shaders (shaders/*.hlsl, *.hlsli)
-#   <dir>/Hair/       the C++/HLSL headers they share with the module (include/Hair/*Shared.h, GPU types)
+#   <dir>/ORGHair/    the C++/HLSL headers they share with the module (include/ORGHair/*Shared.h, GPU types)
 #   <dir>/interfaces/ the shader interfaces hair includes (org::modules::IShaderInterfaceService), as the module documents them
 #   <dir>/fallback/   the module's own implementations of them, for hosts that have nothing better (HairFallbackInterfaces.h)
 #   <dir>/ORGModuleServices/Modules/  the OMS module ABI headers the shaders include
 # A host provides its own implementations of the interfaces itself (BasicRenderer: shaders/host/hair/, as "HairHost/").
 set(HAIR_SHADER_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/shaders")
-set(HAIR_SHARED_HEADER_DIR "${CMAKE_CURRENT_LIST_DIR}/include/Hair")
+set(HAIR_SHARED_HEADER_DIR "${CMAKE_CURRENT_LIST_DIR}/include/ORGHair")
 if(DEFINED ORG_MODULE_SERVICES_SHADER_DIR)
     set(HAIR_ORG_MODULE_SHADER_DIR "${ORG_MODULE_SERVICES_SHADER_DIR}")
 else()
@@ -279,12 +279,12 @@ function(hair_stage_module_shaders target stage_dir)
     endif()
     add_custom_command(
         OUTPUT "${_stamp}"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/Hair"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/ORGHair"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/interfaces"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/fallback"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/ORGModuleServices/Modules"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_FILES} "${stage_dir}"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_SHARED_HEADERS} "${stage_dir}/Hair"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_SHARED_HEADERS} "${stage_dir}/ORGHair"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_INTERFACE_FILES} "${stage_dir}/interfaces"
         ${_fallback_copy}
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${HAIR_SHADER_ORG_MODULE_FILES} "${stage_dir}/ORGModuleServices/Modules"

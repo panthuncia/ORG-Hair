@@ -24,14 +24,14 @@
 //   --contacts 0|1|2 (off, on, both in turn), --contact-rest <s> (the release at rest), --contact-shake <s> (hair_stress.cs's
 //   shake_hard for this long, then the release again), --contact-cell <m>, --contact-reach <factor>, --contact-radius <factor>.
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/GroomFile.h"
-#include "Hair/HairFileReader.h"
-#include "Hair/HairContactCpu.h"
-#include "Hair/HairInterpShared.h"
-#include "Hair/HairRodCpu.h"
-#include "Hair/ProceduralGroom.h"
-#include "Hair/AlembicGroomReader.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/GroomFile.h"
+#include "ORGHair/HairFileReader.h"
+#include "ORGHair/HairContactCpu.h"
+#include "ORGHair/HairInterpShared.h"
+#include "ORGHair/HairRodCpu.h"
+#include "ORGHair/ProceduralGroom.h"
+#include "ORGHair/AlembicGroomReader.h"
 
 #include <algorithm>
 #include <atomic>
@@ -45,8 +45,8 @@
 #include <thread>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

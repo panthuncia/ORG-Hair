@@ -16,14 +16,14 @@
 // tau / m in the twist step's units. The fast solver's bend constraint (C is the point's offset from its goal) takes the same
 // compliance (HairRodBendComplianceOf, times HAIR_FAST_BEND_FACTOR).
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairFileReader.h"
-#include "Hair/HairRodShared.h"
-#include "Hair/HairRuntimeGPUTypes.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairFileReader.h"
+#include "ORGHair/HairRodShared.h"
+#include "ORGHair/HairRuntimeGPUTypes.h"
+#include "ORGHair/ProceduralGroom.h"
 #include "HairCosseratCpu.h"
 #include "HairRodCpu.h"
-#include "Hair/HairFastCpu.h"
+#include "ORGHair/HairFastCpu.h"
 
 #include <algorithm>
 #include <array>
@@ -37,8 +37,8 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

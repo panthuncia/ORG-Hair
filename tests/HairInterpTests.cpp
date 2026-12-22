@@ -3,7 +3,7 @@
 // turns, arc length kept, and the penalty keeping a strand out of a plane without a kink. Run from HairCoreTests.cpp's
 // main() (HAIR_INTERP_ONLY=1 alone).
 
-#include "Hair/HairInterpShared.h"
+#include "ORGHair/HairInterpShared.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@
 #include <random>
 #include <vector>
 
-using namespace br::hair;
+using namespace org::hair;
 
 namespace {
 

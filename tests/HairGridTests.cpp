@@ -4,9 +4,9 @@
 // in the grid does not depend on its guide count, and the exchange between two guides conserves their momentum. Run from
 // HairCoreTests.cpp's main() (HAIR_GRID_ONLY=1 alone).
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairGridShared.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairGridShared.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <array>
@@ -17,7 +17,7 @@
 #include <tuple>
 #include <vector>
 
-using namespace br::hair;
+using namespace org::hair;
 
 namespace {
 

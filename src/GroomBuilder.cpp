@@ -1,6 +1,6 @@
-#include "Hair/GroomBuilder.h"
+#include "ORGHair/GroomBuilder.h"
 
-#include "Hair/HairRod.h"
+#include "ORGHair/HairRod.h"
 
 #include <algorithm>
 #include <array>
@@ -14,7 +14,7 @@
 #include <thread>
 #include <utility>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -1914,4 +1914,4 @@ std::string ValidateBuiltGroom(const BuiltGroom& groom)
     return {};
 }
 
-} // namespace br::hair
+} // namespace org::hair

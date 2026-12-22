@@ -4,10 +4,10 @@
 // own equilibrium (the variation comes before the inverse) where the same factors put on after it are not. Run from
 // HairCoreTests.cpp's main() (HAIR_VARIATION_ONLY=1 alone).
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/GroomVariation.h"
-#include "Hair/HairRodCpu.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/GroomVariation.h"
+#include "ORGHair/HairRodCpu.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <cmath>
@@ -16,8 +16,8 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

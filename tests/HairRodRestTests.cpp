@@ -4,11 +4,11 @@
 // Run from HairCoreTests.cpp's main() (HAIR_ROD_REST_ONLY=1 runs these alone). HAIR_ROD_ENERGY_SECONDS sets the energy
 // runs' length (10 s).
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairRod.h"
-#include "Hair/HairRodCpu.h"
-#include "Hair/HairRodShared.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairRod.h"
+#include "ORGHair/HairRodCpu.h"
+#include "ORGHair/HairRodShared.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <chrono>
@@ -19,8 +19,8 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

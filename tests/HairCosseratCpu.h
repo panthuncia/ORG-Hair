@@ -5,14 +5,14 @@
 // HairCosseratShared.h's arithmetic, the text the shader compiles. `strand.frames` are the Cosserat frames (groom rest
 // space -> world, as the rod's), `strand.rod` is not used.
 
-#include "Hair/HairCosseratShared.h"
+#include "ORGHair/HairCosseratShared.h"
 #include "HairRodCpu.h"
 
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
-namespace br::hair::rodcpu {
+namespace org::hair::rodcpu {
 
 // The cosserat solver's own controls (HairSimSettings' cosserat fields); the rest (step, material, pull, gravity, drag,
 // friction, colliders, test loads, restForces for the sag-free rest state) are RodSettings'.
@@ -234,4 +234,4 @@ inline SubstepStats CosseratSubstep(Strand& strand, const RodSettings& s, const 
     return stats;
 }
 
-} // namespace br::hair::rodcpu
+} // namespace org::hair::rodcpu

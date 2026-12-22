@@ -4,8 +4,8 @@
 #ifndef HAIR_CONTACT_HLSLI
 #define HAIR_CONTACT_HLSLI
 
-#include "Hair/HairVolumeShared.h"
-#include "Hair/HairRodShared.h"
-#include "Hair/HairContactShared.h"
+#include "ORGHair/HairVolumeShared.h"
+#include "ORGHair/HairRodShared.h"
+#include "ORGHair/HairContactShared.h"
 
 #endif

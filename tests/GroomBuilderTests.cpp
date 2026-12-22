@@ -1,11 +1,11 @@
 // Builder, LOD-invariant and .groom tests. Run from HairCoreTests.cpp's main().
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/GroomFile.h"
-#include "Hair/GroomSource.h"
-#include "Hair/HairGPUTypes.h"
-#include "Hair/HairLod.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/GroomFile.h"
+#include "ORGHair/GroomSource.h"
+#include "ORGHair/HairGPUTypes.h"
+#include "ORGHair/HairLod.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <array>
@@ -21,7 +21,7 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
+using namespace org::hair;
 
 namespace {
 

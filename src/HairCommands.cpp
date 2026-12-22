@@ -1,8 +1,8 @@
-#include "Hair/HairCommands.h"
+#include "ORGHair/HairCommands.h"
 
-#include "Hair/HairBsdfShared.h"
-#include "Hair/HairDragShared.h"
-#include "Hair/HairRod.h"
+#include "ORGHair/HairBsdfShared.h"
+#include "ORGHair/HairDragShared.h"
+#include "ORGHair/HairRod.h"
 
 #include <nlohmann/json.hpp>
 
@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace br::hair {
+namespace org::hair {
 namespace {
 
 using Json = nlohmann::json;
@@ -1831,4 +1831,4 @@ std::vector<org::modules::Registration> RegisterHairCommands(org::modules::IModu
     return RegisterHairCommands(*commands, std::move(runtime));
 }
 
-} // namespace br::hair
+} // namespace org::hair

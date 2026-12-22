@@ -1,11 +1,11 @@
-#include "Hair/HairRod.h"
+#include "ORGHair/HairRod.h"
 
-#include "Hair/HairRodShared.h"
+#include "ORGHair/HairRodShared.h"
 
 #include <algorithm>
 #include <cmath>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -169,4 +169,4 @@ RodRest UnpackRodRest(std::span<const HairGuideRodRest> rows)
     return rest;
 }
 
-} // namespace br::hair
+} // namespace org::hair

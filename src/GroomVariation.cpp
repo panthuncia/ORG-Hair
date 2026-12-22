@@ -1,13 +1,13 @@
-#include "Hair/GroomVariation.h"
+#include "ORGHair/GroomVariation.h"
 
-#include "Hair/GroomBuilder.h"
+#include "ORGHair/GroomBuilder.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -279,4 +279,4 @@ std::uint64_t BuiltGroomChecksum(const BuiltGroom& groom)
     return hash;
 }
 
-} // namespace br::hair
+} // namespace org::hair

@@ -4,9 +4,9 @@
 // "Mesh collision (S8a)" quotes), and a groom moved onto a scalp mesh. Run from HairCoreTests.cpp's main()
 // (HAIR_MESH_FIELD_ONLY=1 alone).
 
-#include "Hair/HairMeshField.h"
-#include "Hair/HairMeshFieldShared.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/HairMeshField.h"
+#include "ORGHair/HairMeshFieldShared.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <chrono>
@@ -19,7 +19,7 @@
 #include <random>
 #include <vector>
 
-using namespace br::hair;
+using namespace org::hair;
 
 namespace {
 

@@ -1,10 +1,10 @@
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/ProceduralGroom.h"
 
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -485,4 +485,4 @@ GroomSource GenerateProceduralGroom(const ProceduralGroomSettings& settings, Pro
     }
 }
 
-} // namespace br::hair
+} // namespace org::hair

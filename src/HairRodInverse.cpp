@@ -1,19 +1,19 @@
 // Step S4b: the rod's regularized rest-state inverse and its stability check (HairRod.h; docs/hair.md, "The rest
 // state").
 
-#include "Hair/HairRod.h"
-#include "Hair/HairMeshField.h"
-#include "Hair/HairMeshFieldShared.h"
+#include "ORGHair/HairRod.h"
+#include "ORGHair/HairMeshField.h"
+#include "ORGHair/HairMeshFieldShared.h"
 
-#include "Hair/HairRodCpu.h"
-#include "Hair/HairRodShared.h"
+#include "ORGHair/HairRodCpu.h"
+#include "ORGHair/HairRodShared.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vector>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -593,4 +593,4 @@ RodStabilityResult RodStabilityCheck(std::span<const Float3> points, const RodRe
     return result;
 }
 
-} // namespace br::hair
+} // namespace org::hair

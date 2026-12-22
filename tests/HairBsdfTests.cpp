@@ -2,7 +2,7 @@
 // from HairCoreTests.cpp's main(). The integrals are midpoint sums over sin(theta_i) and phi; the numbers the tests
 // print are the ones docs/hair.md quotes.
 
-#include "Hair/HairBsdfShared.h"
+#include "ORGHair/HairBsdfShared.h"
 
 #include <algorithm>
 #include <array>
@@ -12,7 +12,7 @@
 #include <iostream>
 #include <random>
 
-using namespace br::hair;
+using namespace org::hair;
 
 namespace {
 

@@ -4,10 +4,10 @@
 // Reading the hair density volumes (HairVolumeGPU, HairRuntimeGPUTypes.h): where a world position is in an instance's
 // volume, and the march from a point toward a light that counts the fibres in the way. For the shade pass
 // (hairShade.hlsl), the voxelize pass (hairVolume.hlsl) and the density debug view (hairDebugOverlay.hlsl). The
-// arithmetic the CPU's tests share is Hair/HairVolumeShared.h.
+// arithmetic the CPU's tests share is ORGHair/HairVolumeShared.h.
 
 #include "HairShaders/hairStructs.hlsli"
-#include "Hair/HairVolumeShared.h"
+#include "ORGHair/HairVolumeShared.h"
 
 bool HairVolumeExists(HairVolumeGPU volume)
 {

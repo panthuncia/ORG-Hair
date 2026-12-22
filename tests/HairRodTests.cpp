@@ -6,10 +6,10 @@
 // HAIR_ROD_BEND, HAIR_ROD_TWIST (GJ / EI), HAIR_ROD_SHAPE (shape pull at the tip), HAIR_ROD_NO_CONTACT (colliders only
 // projected after the solve) and HAIR_ROD_NO_HEAD overriding the defaults.
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairRod.h"
-#include "Hair/HairRodShared.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairRod.h"
+#include "ORGHair/HairRodShared.h"
+#include "ORGHair/ProceduralGroom.h"
 #include "HairCosseratCpu.h"
 #include "HairRodCpu.h"
 
@@ -20,8 +20,8 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

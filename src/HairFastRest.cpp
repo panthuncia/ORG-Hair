@@ -1,17 +1,17 @@
 // Step S17e: the fast solver's sag-free rest state (HairRod.h's SolveFastRest, GroomBuilder.h's ApplyFastRest; docs/hair.md, "The fast
 // solver").
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairRod.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairRod.h"
 
-#include "Hair/HairRodShared.h"
+#include "ORGHair/HairRodShared.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <vector>
 
-namespace br::hair {
+namespace org::hair {
 
 namespace {
 
@@ -168,4 +168,4 @@ FastRestApplyStats ApplyFastRest(const BuiltGroom& groom, float metresPerUnit, s
     return stats;
 }
 
-} // namespace br::hair
+} // namespace org::hair

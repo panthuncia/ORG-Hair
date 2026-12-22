@@ -3,7 +3,7 @@
 
 // The fibre's response to light on the layered path, for the shade pass (hairShade.hlsl).
 //
-// The scattering function itself is Hair/HairBsdfShared.h, one text for this shader and for the CPU's tests: the R, TT
+// The scattering function itself is ORGHair/HairBsdfShared.h, one text for this shader and for the CPU's tests: the R, TT
 // and TRT lobes of the real-time Marschner model with Chiang's parameters. Its header says where every formula and
 // constant comes from. It is laid out as
 //   HairBsdfMakeLobes      what depends on the material alone, once per shading point
@@ -13,14 +13,14 @@
 //   HairBsdfAttenuation*   A, Fresnel and absorption, per lobe
 //   HairBsdfEvaluate       the sum over the lobes a mask selects
 //   HairBsdfEnvironmentSample  the environment as four directions and weights
-// Hair/HairScatterShared.h, shared the same way, is what the hair between a light and the fibre and around the fibre
+// ORGHair/HairScatterShared.h, shared the same way, is what the hair between a light and the fibre and around the fibre
 // does to that response: the dual scattering approximation, fed by the density volume's fibre counts
 // (hairVolume.hlsli). HairBsdfEvaluateDual and HairBsdfEnvironmentWeightDual are its entry points.
 // This file adds what is the shader's own: a strand's material from its instance's, and the entry points.
 
 #include "HairShaders/hairStructs.hlsli"
-#include "Hair/HairBsdfShared.h"
-#include "Hair/HairScatterShared.h"
+#include "ORGHair/HairBsdfShared.h"
+#include "ORGHair/HairScatterShared.h"
 
 // A fibre's material at a shading point, for the direction it is seen from: its lobes, ready to evaluate.
 struct HairFibreMaterial

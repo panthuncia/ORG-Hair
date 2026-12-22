@@ -8,9 +8,9 @@
 // - The sag-free rest state: at the groomed shape, under the build gravity, every free point's force and every free
 //   frame's torque balance (the orientation update leaves the frames where they are), and a strand started there stays.
 
-#include "Hair/GroomBuilder.h"
-#include "Hair/HairCosseratShared.h"
-#include "Hair/ProceduralGroom.h"
+#include "ORGHair/GroomBuilder.h"
+#include "ORGHair/HairCosseratShared.h"
+#include "ORGHair/ProceduralGroom.h"
 #include "HairCosseratCpu.h"
 #include "HairRodCpu.h"
 
@@ -23,8 +23,8 @@
 #include <string>
 #include <vector>
 
-using namespace br::hair;
-using namespace br::hair::rodcpu;
+using namespace org::hair;
+using namespace org::hair::rodcpu;
 
 namespace {
 

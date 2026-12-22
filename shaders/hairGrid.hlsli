@@ -1,9 +1,9 @@
 // The collective grid's shader side (step S5; docs/hair.md, "Collective grid (S5)"): what a guide point adds to the
 // cells around it, as the grid pass splats it (hairGrid.hlsl) and the simulate pass works out again to leave a guide's
-// own share out of what it gathers (hairSimulate.hlsl). The arithmetic the CPU's tests share is Hair/HairGridShared.h.
+// own share out of what it gathers (hairSimulate.hlsl). The arithmetic the CPU's tests share is ORGHair/HairGridShared.h.
 // Both sides take the same rows through the same functions, so a guide's own amounts are the integers it splatted.
 
-#include "Hair/HairGridShared.h"
+#include "ORGHair/HairGridShared.h"
 
 // Where a point is among the cells: its lower corner cell and its trilinear fractions.
 struct HairGridPlace
