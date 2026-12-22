@@ -22,10 +22,17 @@ The module reaches its host only through:
 As a subdirectory of a host (BasicRenderer adds it), or on its own:
 
 ```powershell
-cmake -S . -B build -DORGHAIR_OPENRENDERGRAPH_DIR=<OpenRenderGraph> -DORGHAIR_MODULE_SERVICES_DIR=<ORGModuleServices>
+cmake -S . -B build -DORG_MODULE_SERVICES_DIR=<ORGModuleServices> -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
 ```
 
-The defaults are `external/OpenRenderGraph` and `external/ORGModuleServices`. HairCore needs Alembic and nlohmann_json.
+OpenRenderGraph, BasicRHI, BasicTelemetry and tree-sitter-hlsl are looked for beside ORGModuleServices. When they are elsewhere, name them with
+`ORG_OPENRENDERGRAPH_DIR`, `ORG_BASICRHI_DIR`, `ORG_BASIC_TELEMETRY_DIR` and `ORG_MODULE_SERVICES_TREE_SITTER_HLSL_DIR`. These variables are the same
+for every ORG module, and work in a host's build too. All of them are at `https://github.com/panthuncia/<name>`. Their packages, as vcpkg names them: spdlog,
+flecs, boost-container-hash, directxmath, directx-headers, vulkan-headers (also with the Vulkan backend off), tracy, tbb and tree-sitter. HairCore also needs
+alembic and nlohmann-json.
+
+`ORGHAIR_BUILD_TESTS`, `ORGHAIR_BUILD_TOOLS` and `ORGHAIR_BUILD_SAMPLES` build the tests, the command line tools and the sample host: on by
+default on its own, off in a host.
 
 A host stages the shaders with `hair_stage_module_shaders(<target> <dir>)` and compiles them at run time from `<dir>`,
 together with its own implementations of the interfaces under the `HairHost/` include prefix.
