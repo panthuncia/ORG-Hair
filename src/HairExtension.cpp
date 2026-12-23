@@ -121,6 +121,21 @@ const std::vector<org::modules::ShaderInterfaceResource>* HairImportsOf(std::str
     return nullptr;
 }
 
+// Adds an interface's defines to a pipeline's, each name once: the first interface that has it gives its value.
+void AddInterfaceDefines(std::vector<org::modules::PipelineShaderDefine>& defines, const org::modules::ShaderInterface& shaderInterface)
+{
+    for (const auto& [name, value] : shaderInterface.defines) {
+        const std::wstring wideName = Widen(name);
+        const bool known = std::ranges::any_of(defines, [&](const auto& define) { return define.name == wideName; });
+        if (!known) defines.push_back({ wideName, Widen(value) });
+    }
+}
+
+// Hair::Resolve's shader (HairResolvePipelineDesc).
+constexpr const wchar_t* kResolveShader = L"HairShaders/hairResolve.hlsl";
+constexpr const wchar_t* kResolveEntry = L"HairResolveCS";
+constexpr const char* kResolvePipelineName = "Hair.Resolve";
+
 class HairPassDeclarer {
 public:
     HairPassDeclarer(std::shared_ptr<const PassHost> host, org::RenderGraph* graph,
@@ -146,13 +161,7 @@ public:
                 WarnOnce(std::string("interface ") + std::string(id),
                     std::string("the host has no shader interface ") + std::string(id) + ": the hair passes that need it record nothing");
             }
-            if (found) {
-                for (const auto& [name, value] : found->defines) {
-                    const std::wstring wideName = Widen(name);
-                    const bool known = std::ranges::any_of(m_defines, [&](const auto& define) { return define.name == wideName; });
-                    if (!known) m_defines.push_back({ wideName, Widen(value) });
-                }
-            }
+            if (found) AddInterfaceDefines(m_defines, *found);
             m_found.emplace_back(std::string(id), found);
         };
         add(kHairViewInterface, false);
@@ -1792,8 +1801,7 @@ public:
     {
         HairResolveBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairViewInterface, kHairSurfaceWriteInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
-            L"HairShaders/hairResolve.hlsl", L"HairResolveCS", "Hair.Resolve");
+        bindings.pipeline = m_pipeline = m_declarer.Compute(kResolveShader, kResolveEntry, kResolvePipelineName);
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairViewInterface);
         // What material evaluation writes for a pixel of the opaque visibility buffer, less the two payloads (the
@@ -2451,6 +2459,16 @@ void HairExtension::GatherShadowRasterPasses(const HairShadowTargets& targets, c
     inHairScope(org::ExternalPassDesc::Compute("Hair::ShadowSelect", std::make_shared<HairShadowSelectPass>(context, targets)));
     inHairScope(org::ExternalPassDesc::Compute("Hair::ShadowEvaluate", std::make_shared<HairEvaluatePass>(context, true)));
     inHairScope(org::ExternalPassDesc::Compute("Hair::ShadowRaster", std::make_shared<HairShadowRasterPass>(context, targets)));
+}
+
+org::modules::ComputePipelineDesc HairResolvePipelineDesc(const org::modules::IShaderInterfaceService& interfaces)
+{
+    // As HairResolvePass declares it: hair.view's defines, then the surface interface's (HairPassDeclarer::Begin).
+    auto desc = org::modules::ComputePipeline(kResolveShader, kResolveEntry, kResolvePipelineName);
+    for (const std::string_view id : { std::string_view(kHairViewInterface), std::string_view(kHairSurfaceWriteInterface) }) {
+        if (const auto* shaderInterface = interfaces.FindInterface(id)) AddInterfaceDefines(desc.defines, *shaderInterface);
+    }
+    return desc;
 }
 
 } // namespace org::hair

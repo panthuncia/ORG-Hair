@@ -17,7 +17,11 @@ namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
 namespace org { class RenderGraph; }
 namespace org { struct IHostExecutionData; }
-namespace org::modules { class IModuleHost; }
+namespace org::modules {
+class IModuleHost;
+class IShaderInterfaceService;
+struct ComputePipelineDesc;
+}
 
 namespace org::hair {
 
@@ -147,5 +151,9 @@ private:
     std::shared_ptr<const org::ModuleBindingScope> m_bindingScope;
     std::shared_ptr<const std::vector<std::string>> m_unboundImports;
 };
+
+// The pipeline Hair::Resolve declares, with the defines of the host's interfaces as registered now: the host's surface
+// interface may carry a material program's, so a host's offline compile takes the description from here.
+org::modules::ComputePipelineDesc HairResolvePipelineDesc(const org::modules::IShaderInterfaceService& interfaces);
 
 } // namespace org::hair
