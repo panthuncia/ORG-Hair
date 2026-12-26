@@ -1,6 +1,6 @@
 #include "ORGHair/GroomFile.h"
 
-#include "PathText.h"
+#include <ORGModuleServices/PathText.h>
 
 #include <cstring>
 #include <fstream>

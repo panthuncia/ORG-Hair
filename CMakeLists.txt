@@ -78,11 +78,12 @@ add_library(HairCore STATIC
     src/HairRod.cpp
     src/HairFastRest.cpp
     src/HairRodInverse.cpp
-    src/PathText.h
     src/ProceduralGroom.cpp)
 add_library(ORGHair::HairCore ALIAS HairCore)
 target_compile_features(HairCore PUBLIC cxx_std_20)
-target_include_directories(HairCore PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
+target_include_directories(HairCore PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include"
+    # Only for the header-only ORGModuleServices/PathText.h: HairCore links neither ORGModuleServices nor OpenRenderGraph.
+    PRIVATE $<TARGET_PROPERTY:ORGModuleServices::ORGModuleServices,INTERFACE_INCLUDE_DIRECTORIES>)
 # Step S7: the rig sidecar is JSON.
 target_link_libraries(HairCore PRIVATE Alembic::Alembic nlohmann_json::nlohmann_json)
 

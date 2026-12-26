@@ -17,6 +17,7 @@
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include <ORGModuleServices/Modules/SettingsService.h>
 #include <ORGModuleServices/Modules/ShaderInterfaceService.h>
+#include <ORGModuleServices/PathText.h>
 
 #include <spdlog/spdlog.h>
 
@@ -1881,6 +1882,7 @@ struct HairShadeBindings {
     std::uint32_t width = 0u;
     std::uint32_t height = 0u;
     bool shadowMaps = false;     // the virtual shadow map is built and declared
+    bool lightGrid = false;      // the light grid is built and declared
     bool hasBuffers = false;
 };
 
@@ -1925,7 +1927,7 @@ public:
     HairShadeBindings Declare(org::PassBuilder& builder)
     {
         HairShadeBindings bindings{};
-        const bool interfaces = m_declarer.Begin({ kHairViewInterface, kHairLightingInterface });
+        const bool interfaces = m_declarer.Begin({ kHairViewInterface, kHairLightingInterface }, { kHairLightGridInterface });
         bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairShade.hlsl", L"HairShadeCS", "Hair.Shade");
         if (!interfaces) {
@@ -1935,10 +1937,12 @@ public:
         // The virtual shadow map is built in this graph when the graph has every resource hair.lighting lists as optional
         // (its shadow map's). Not just shadows on: stochastic lighting replaces the map, and its build provides none of them.
         bindings.shadowMaps = m_declarer.HasOptionalResources(kHairLightingInterface);
-        // The lights, the light grid, the environment, the blue noise and, while it is built, the virtual shadow map: what
-        // hair.lighting lists.
+        // The lights, the environment, the blue noise and, while it is built, the virtual shadow map: what hair.lighting lists.
         m_declarer.Declare(builder, kHairViewInterface);
         m_declarer.Declare(builder, kHairLightingInterface, false, bindings.shadowMaps);
+        // The light grid, while the graph has one.
+        bindings.lightGrid = m_declarer.HasOptionalResources(kHairLightGridInterface);
+        if (bindings.lightGrid) m_declarer.Declare(builder, kHairLightGridInterface);
         if (bindings.shadowMaps) {
             // The cached pages, for what shadows a vertex from inside its own groom's box (hairShade.hlsl).
             if (m_shadowMap && m_shadowMap->staticPages) {
@@ -1993,8 +1997,10 @@ public:
         constants[7] = bindings.width;
         constants[8] = bindings.height;
         constants[9] = kRasterGroupsPerRow;
-        // HAIR_SHADE_FLAG_ENVIRONMENT, _SHADOW_MAPS, _PUNCTUAL_LIGHTS: hairShade.hlsl gives the last two to HairLightingLoadOptions.
-        constants[10] = (frame.environment ? 1u : 0u) | (bindings.shadowMaps ? 2u : 0u) | (frame.punctualLights ? 4u : 0u);
+        // HAIR_SHADE_FLAG_ENVIRONMENT, _SHADOW_MAPS, _PUNCTUAL_LIGHTS, _LIGHT_GRID: hairShade.hlsl gives the second and third to
+        // HairLightingLoadOptions.
+        constants[10] = (frame.environment ? 1u : 0u) | (bindings.shadowMaps ? 2u : 0u) | (frame.punctualLights ? 4u : 0u)
+            | (bindings.lightGrid ? 8u : 0u);
         constants[11] = recording.Index(bindings.shadeList);
         constants[12] = recording.Index(bindings.volumes);
         constants[13] = recording.Index(bindings.voxels);
@@ -2253,7 +2259,7 @@ HairExtension::HairExtension(std::shared_ptr<HairRuntime> runtime, org::modules:
         root.directory = desc.shaderDirectory;
         root.slotPrefixes = { "HairIn::", "Hair::" };
         if (!passHost->pipelines->RegisterShaderRoot(root)) {
-            WarnOnce("shader root", "the host refused the HairShaders/ shader root at '" + desc.shaderDirectory.string() + "'");
+            WarnOnce("shader root", "the host refused the HairShaders/ shader root at '" + PathText(desc.shaderDirectory) + "'");
         }
     }
     m_host = std::move(passHost);

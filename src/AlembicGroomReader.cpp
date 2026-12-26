@@ -1,6 +1,6 @@
 #include "ORGHair/AlembicGroomReader.h"
 
-#include "PathText.h"
+#include <ORGModuleServices/PathText.h>
 
 #include <Alembic/Abc/All.h>
 #include <Alembic/AbcCoreFactory/All.h>

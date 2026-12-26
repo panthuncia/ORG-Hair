@@ -31,6 +31,24 @@ uint HairOrderBucket(uint cost)
     return (uint)clamp(quarterOctaves + 1, 1, (int)HAIR_ORDER_BUCKETS - 1);
 }
 
+// How many lanes of `mask` come before this one.
+uint HairOrderLanesBefore(uint4 mask)
+{
+#ifdef __spirv__ // DXC has no SPIR-V for WaveMultiPrefixCountBits.
+    const uint lane = WaveGetLaneIndex();
+    uint count = 0u;
+    for (uint word = 0u; word < 4u; ++word)
+    {
+        const uint first = word * 32u;
+        const uint before = lane >= first + 32u ? 0xFFFFFFFFu : lane > first ? (1u << (lane - first)) - 1u : 0u;
+        count += countbits(mask[word] & before);
+    }
+    return count;
+#else
+    return WaveMultiPrefixCountBits(true, mask);
+#endif
+}
+
 // The guide group slot (firstRank + groupIndex) takes.
 uint HairTeamRank(HairInstanceGPU instance, HairSimGroup simGroup, uint groupIndex)
 {
@@ -107,7 +125,7 @@ void HairSimulateSortCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIn
         const bool valid = rank < n;
         const uint key = valid ? HairOrderBucket(order[HAIR_ORDER_COST_AT(instance, rank)]) : HAIR_ORDER_BUCKETS;
         const uint4 same = WaveMatch(key);
-        const uint below = WaveMultiPrefixCountBits(true, same);
+        const uint below = HairOrderLanesBefore(same);
         if (valid && below == 0u)
         {
             gsO_Wave[wave * HAIR_ORDER_BUCKETS + key] = countbits(same.x) + countbits(same.y) + countbits(same.z) + countbits(same.w);

@@ -62,6 +62,7 @@
 #define HAIR_SHADE_FLAG_ENVIRONMENT 1u           // the frame has image-based lighting: add the environment term
 #define HAIR_SHADE_FLAG_SHADOW_MAPS 2u           // the host's shadow map answers occlusion
 #define HAIR_SHADE_FLAG_PUNCTUAL_LIGHTS 4u       // analytic lights are lit
+#define HAIR_SHADE_FLAG_LIGHT_GRID 8u            // the graph has the host's light grid (hair.lighting.grid)
 #define HAIR_SHADE_LIST UintRootConstant11       // StructuredBuffer<uint>: the pool rows to light
 #define HAIR_VOLUMES UintRootConstant12          // StructuredBuffer<HairVolumeGPU>: the density volumes, one row per instance
 #define HAIR_VOXELS UintRootConstant13           // StructuredBuffer<uint>: their voxels
@@ -311,7 +312,7 @@ void HairShadeCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
     const uint lobeMask = frame.shadeMask & HAIR_LOBE_ALL;
     if (HairLightingPunctualLightsEnabled(options) && lobeMask != 0u)
     {
-        if (frame.lightLookup == HAIR_LIGHTS_GRID)
+        if (frame.lightLookup == HAIR_LIGHTS_GRID && (HAIR_SHADE_FLAGS & HAIR_SHADE_FLAG_LIGHT_GRID) != 0u)
         {
             const HairLightGridRange range =
                 HairLightingLoadGridRange(shadePoint.receiver.pixel, shadePoint.receiver.viewPosition.z, camera);

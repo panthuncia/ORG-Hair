@@ -23,6 +23,7 @@
 #include <ORGModuleServices/Modules/ModuleHost.h>
 #include <ORGModuleServices/Modules/ReadbackService.h>
 #include <ORGModuleServices/Modules/UpscalerHintsService.h>
+#include <ORGModuleServices/PathText.h>
 
 #include <DirectXMath.h>
 #include <spdlog/spdlog.h>
@@ -439,7 +440,7 @@ enum BufferId : std::size_t {
 
 std::string LowerExtension(const std::filesystem::path& path)
 {
-    std::string extension = path.extension().string();
+    std::string extension = PathText(path.extension());
     std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return extension;
 }
@@ -451,7 +452,7 @@ bool ApplyRig(const HairGroomRequest& request, const std::filesystem::path& path
     const std::filesystem::path sidecar = GroomRigSidecarPath(path);
     std::error_code ignored;
     if (!std::filesystem::exists(sidecar, ignored)) return true;
-    spdlog::info("Hair: the rig of '{}' from '{}'", path.string(), sidecar.string());
+    spdlog::info("Hair: the rig of '{}' from '{}'", PathText(path), PathText(sidecar));
     return LoadGroomRigFile(sidecar, source, &error);
 }
 

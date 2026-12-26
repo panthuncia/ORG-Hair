@@ -216,4 +216,10 @@ uint64_t HairLoadOpaqueKey(uint2 pixel)
     return opaqueVisibility[pixel];
 }
 
+// Whether two transforms' linear parts differ. By rows: DXC has no SPIR-V for a comparison of matrices.
+bool HairMatrixDiffers(float3x3 a, float3x3 b)
+{
+    return any(a[0] != b[0]) || any(a[1] != b[1]) || any(a[2] != b[2]);
+}
+
 #endif // HAIR_COMMON_HLSLI

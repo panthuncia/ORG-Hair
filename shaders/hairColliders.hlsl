@@ -49,7 +49,7 @@ void HairColliderStatesCS(uint3 dispatchId : SV_DispatchThreadID)
     const HairRodPose start = HairPoseOf(previous, float3(0.0f, 0.0f, 0.0f));
     const HairRodPose end = HairPoseOf(transform, float3(0.0f, 0.0f, 0.0f));
     const bool moved = HairTransformMoved(transform, previous);
-    const bool posed = any((float3x3)transform != (float3x3)previous);
+    const bool posed = HairMatrixDiffers((float3x3)transform, (float3x3)previous);
 
     HairColliderStateGPU state = (HairColliderStateGPU)0;
     state.kind = definition.kind;

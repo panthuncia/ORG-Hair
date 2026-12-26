@@ -64,6 +64,9 @@ inline constexpr std::string_view kHairHostShaderPrefix = "HairHost/";
 inline constexpr std::string_view kHairViewInterface = "hair.view";
 inline constexpr std::string_view kHairSceneInterface = "hair.scene";
 inline constexpr std::string_view kHairLightingInterface = "hair.lighting";
+// What hair.lighting's light grid functions read (HairLightGridRange), listed as optional resources: a host whose light grid
+// is off, or that registers no such interface, has hair light by the light list. The include is hair.lighting's own.
+inline constexpr std::string_view kHairLightGridInterface = "hair.lighting.grid";
 inline constexpr std::string_view kHairSurfaceWriteInterface = "hair.surface.write";
 inline constexpr std::string_view kHairSurfaceReadInterface = "hair.surface.read";
 inline constexpr std::string_view kHairShadowCasterInterface = "hair.shadowcaster";

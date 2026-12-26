@@ -562,7 +562,7 @@
         guidePoints[base + pointIndex] = state;
     }
 
-    const bool headPosed = any((float3x3)colliderTransform != (float3x3)previousColliderTransform);
+    const bool headPosed = HairMatrixDiffers((float3x3)colliderTransform, (float3x3)previousColliderTransform);
     // Step S11d: the guide's colliders are its group's (its instance's list, HairLoadGroupColliders). An own collider starts the
     // frame at the guide's root shift. While none of them moved, turned or was placed (`collidersStill`) the broad phase cannot
     // change whether the guide sleeps, and a guide asleep needs no mask: it is then taken only for an awake guide.

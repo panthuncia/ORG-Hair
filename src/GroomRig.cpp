@@ -1,6 +1,6 @@
 #include "ORGHair/GroomRig.h"
 
-#include "PathText.h"
+#include <ORGModuleServices/PathText.h>
 
 #include <nlohmann/json.hpp>
 

@@ -1,6 +1,6 @@
 #include "ORGHair/HairFileReader.h"
 
-#include "PathText.h"
+#include <ORGModuleServices/PathText.h>
 
 #include <cmath>
 #include <cstring>

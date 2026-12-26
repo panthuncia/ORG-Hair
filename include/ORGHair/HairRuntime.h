@@ -806,7 +806,8 @@ enum class HairRenderPath : std::uint32_t {
 // Where the shade pass takes a vertex's lights from: HAIR_LIGHTS_*.
 enum class HairLightLookup : std::uint32_t {
     List = HAIR_LIGHTS_LIST, // every active light, by its range: right in any recipe
-    Grid = HAIR_LIGHTS_GRID, // the light grid's forward runs: right only where the recipe builds them (ClusterLodAlphaTechnique)
+    Grid = HAIR_LIGHTS_GRID, // the light grid's forward runs: right only where the recipe builds them (ClusterLodAlphaTechnique); a
+                             // graph without a light grid takes the list
 };
 
 // How the layered path's rasterizer works (hair.render `raster`).

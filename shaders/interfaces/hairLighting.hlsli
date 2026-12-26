@@ -26,7 +26,8 @@
 //         Of the shadow lookup the host reports for its debug views, if one was made: whether the map had no page there,
 //         answered from a coarser level than the one asked for, or found the texel cleared.
 //
-// The light loop, two ways (HairFrameGPU::lightLookup):
+// The light loop, two ways (HairFrameGPU::lightLookup). The grid functions are called only while the graph has what the host
+// lists under hair.lighting.grid, so the host names those resources with OptionalResourceDescriptorIndex:
 //     HairLightGridRange HairLightingLoadGridRange(float2 pixel, float viewDepthZ, OrgCamera camera)
 //     uint HairLightGridCount(HairLightGridRange range)
 //     uint HairLightGridLight(HairLightGridRange range, uint i)        a light index
