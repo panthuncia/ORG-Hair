@@ -99,6 +99,7 @@ struct Asset {
     std::vector<HairGuidePointRange> guidePointRanges; // by rank: where a guide's points are in an instance's guide state
     std::uint32_t guidePointCount = 0u;                // the guide state rows an instance of this groom needs
     std::uint32_t longestGuide = 0u;                   // step S18b: the most points a guide has (the fast kernel's lanes)
+    std::uint32_t freeTieLanesLog2 = 4u;               // the most lanes a guide (log2) that leave each free tie's member guides in one wave of 32
     // Simulation LOD: the level each guide is simulated from (0 for level 0, level + random offset above), ascending,
     // and the points of the guides up to and including each.
     std::vector<float> guideThresholds;
@@ -766,6 +767,13 @@ struct HairRuntime::State {
     std::shared_ptr<HairGpuBuffers> buffers;
     std::uint64_t bufferBytes = 0u;
     HairFramePlan plan;
+    std::uint64_t planRevision = 0u; // FramePlanRevision
+    void SetPlan(const HairFramePlan& next)
+    {
+        if (plan == next) return;
+        plan = next;
+        ++planRevision;
+    }
     // The instances the visible-cluster list on the GPU was selected for. A frozen LOD keeps the list while they match.
     std::vector<HairInstanceDispatch> selectedInstances;
     bool selectionValid = false;
@@ -1164,7 +1172,7 @@ void HairRuntime::Shutdown()
     m_state->sceneHook.Reset();
     std::scoped_lock lock(m_state->mutex);
     ++m_state->generation;
-    m_state->plan = HairFramePlan{};
+    m_state->SetPlan({});
     m_state->selectionValid = false;
     m_state->instances.clear();
     m_state->assets.clear();
@@ -1313,6 +1321,21 @@ std::optional<std::uint32_t> HairRuntime::LoadGroom(const HairGroomRequest& requ
         asset.guidePointRanges.push_back({ asset.guidePointCount, count });
         asset.guidePointCount += count;
         asset.longestGuide = (std::max)(asset.longestGuide, count);
+    }
+    for (std::size_t tie = 0; tie < groom.ties.size(); ++tie) {
+        if (groom.ties[tie].attach != HAIR_TIE_ATTACH_FREE) continue;
+        std::uint32_t first = guides, last = 0u;
+        for (std::uint32_t rank = 0u; rank < groom.guideConstraints.size(); ++rank) {
+            const HairGuideConstraint& c = groom.guideConstraints[rank];
+            const auto held = static_cast<std::uint32_t>(std::popcount(c.tiePoints[0]) + std::popcount(c.tiePoints[1]));
+            if (c.tie == HAIR_INVALID_INDEX || tie < c.tie || tie - c.tie >= held) continue;
+            first = (std::min)(first, rank);
+            last = rank;
+        }
+        // A wave holds 32 >> lanes consecutive ranks.
+        while (first < last && asset.freeTieLanesLog2 > 0u && (first >> (5u - asset.freeTieLanesLog2)) != (last >> (5u - asset.freeTieLanesLog2))) {
+            --asset.freeTieLanesLog2;
+        }
     }
     for (const HairStrandRecord& strand : groom.strands) asset.maxStrandWidth = (std::max)(asset.maxStrandWidth, strand.width);
     const Float3 boundsMiddle = (groom.boundsMin + groom.boundsMax) * 0.5f;
@@ -1496,7 +1519,7 @@ void HairRuntime::Clear()
     auto& state = *m_state;
     std::scoped_lock lock(state.mutex);
     ++state.generation;
-    state.plan = HairFramePlan{};
+    state.SetPlan({});
     state.selectionValid = false;
     state.instances.clear();
     state.assets.clear();
@@ -2281,6 +2304,12 @@ HairFramePlan HairRuntime::FramePlan() const
 {
     std::scoped_lock lock(m_state->mutex);
     return m_state->plan;
+}
+
+std::uint64_t HairRuntime::FramePlanRevision() const
+{
+    std::scoped_lock lock(m_state->mutex);
+    return m_state->planRevision;
 }
 
 void HairRuntime::SetLodSettings(const HairLodSettings& settings)
@@ -4956,7 +4985,7 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
     // Which rasterizer draws the layered path. Auto: the culled one while some groom in view has strands about a pixel
     // wide at its middle (the widest strand of the groom, at the distance of the middle of its bounds), with a tenth of
     // slack before it lets go.
-    plan.rasterWidthPixels = 0.0f;
+    float rasterWidthPixels = 0.0f; // the widest strand of a groom in view, on screen at the groom's middle
     for (const auto& dispatch : plan.instances) {
         const Instance& instance = state.instances[dispatch.instanceIndex];
         const Asset& asset = state.assets[instance.info.asset];
@@ -4971,15 +5000,15 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
         if (!(OnScreenExtent(inputs, center, (asset.cullRadius * (1.0f + kSimViewRadiusMargin) + HAIR_CULL_WIDTH_MARGIN) * scale) > 0.0f)) continue;
         const float pixelsPerMetre = inputs.mainView.projectionScaleY * 0.5f * static_cast<float>(inputs.renderHeight) /
             (std::max)(Distance(center, inputs.cameraPosition), 1.0e-3f);
-        plan.rasterWidthPixels = (std::max)(plan.rasterWidthPixels, asset.maxStrandWidth * scale * pixelsPerMetre);
+        rasterWidthPixels = (std::max)(rasterWidthPixels, asset.maxStrandWidth * scale * pixelsPerMetre);
     }
     const bool wasCulled = state.rasterCulledFrames != 0u;
     const bool wantsCulled = state.render.raster == HairRasterMode::Culled ||
-        (state.render.raster == HairRasterMode::Auto && plan.rasterWidthPixels >= state.render.autoWidthPixels * (wasCulled ? 0.9f : 1.0f));
+        (state.render.raster == HairRasterMode::Auto && rasterWidthPixels >= state.render.autoWidthPixels * (wasCulled ? 0.9f : 1.0f));
     plan.rasterCulled = state.render.path == HairRenderPath::Layered && wantsCulled && state.buffers->occlusion != nullptr &&
         !plan.instances.empty();
     state.rasterCulledFrames = plan.rasterCulled ? (std::min)(state.rasterCulledFrames + 1u, 1000u) : 0u;
-    state.lastRasterWidthPixels = plan.rasterWidthPixels;
+    state.lastRasterWidthPixels = rasterWidthPixels;
     plan.probe = !plan.instances.empty() && std::exchange(state.probeRequested, false);
     if (!checkList.empty()) {
         upload(state.buffers->rootCheckList, 0u, checkList.data(), checkList.size() * sizeof(HairRootCheckSample));
@@ -5053,6 +5082,10 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
             while (plan.fastLanesLog2 < 4u && (asked != 0u ? (2u << plan.fastLanesLog2) <= asked : (fullest << (plan.fastLanesLog2 + 1u)) <= 64u)) {
                 ++plan.fastLanesLog2;
             }
+            // A free tie's members project together through wave sums (HairProjectFreeTies): their guides stay in one wave.
+            for (std::size_t g = plan.simulateGroups; g < groups.size(); ++g) {
+                plan.fastLanesLog2 = (std::min)(plan.fastLanesLog2, state.assets[state.instances[groups[g].instanceIndex].info.asset].freeTieLanesLog2);
+            }
             while (plan.fastLanesLog2 < 4u && HAIR_FAST_CHAIN_POINTS(plan.fastLanesLog2) < fastLongest) ++plan.fastLanesLog2; // step S18b
         }
         state.simStatus.fastLanes = 1u << plan.fastLanesLog2;
@@ -5116,6 +5149,18 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
             plan.airField = false;
             plan.airGroups = plan.airGroupFirst = 0u;
             plan.contacts = false;
+            // Nothing runs the starts and resets this frame's rows ask for, so the next frame asks for them again.
+            for (auto& instance : state.instances) {
+                if (instance.simulatedFrame != frameNumber) continue;
+                if ((instance.gpu.simFlags & HAIR_SIM_FLAG_RESET) != 0u) {
+                    if ((instance.gpu.simFlags & HAIR_SIM_FLAG_KEEP_SHAPE) != 0u) instance.simulatedFrame = kNoFrame;
+                    else instance.simResetRequested = true;
+                } else if ((instance.gpu.simFlags & HAIR_SIM_FLAG_CONTACT_RESET) != 0u) {
+                    state.ReleaseContactBlock(instance); // rows lent anew start empty
+                }
+                if ((instance.gpu.simFlags & HAIR_SIM_FLAG_GRID_REST) != 0u) instance.gridRestFrame = frameNumber;
+                if ((instance.gpu.airFieldFlags & HAIR_AIR_FIELD_RESET) != 0u) instance.airFieldReset = true;
+            }
         } else if (!groups.empty()) {
             upload(state.buffers->simGroups, 0u, groups.data(), groups.size() * sizeof(HairSimGroup));
         }
@@ -5148,7 +5193,7 @@ void HairRuntime::UpdateFrame(const HairFrameInputs& inputs, const HairUpload& u
     state.PlanShadows(inputs, plan, planClusters, planPoints);
     // The evaluate pass's dispatch, as it records it: one over the most clusters the frame can show.
     state.evaluateDispatches += plan.evaluateGroups != 0u ? 1u : 0u;
-    state.plan = plan;
+    state.SetPlan(plan);
 
     HairSimFrameGPU simFrame{};
     simFrame.stepCount = simSteps;

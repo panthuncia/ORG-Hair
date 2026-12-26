@@ -1,5 +1,7 @@
 #include "ORGHair/AlembicGroomReader.h"
 
+#include "PathText.h"
+
 #include <Alembic/Abc/All.h>
 #include <Alembic/AbcCoreFactory/All.h>
 #include <Alembic/AbcGeom/All.h>
@@ -394,7 +396,7 @@ bool LoadAlembicGroom(const std::filesystem::path& path,
 
     if (!message.empty()) {
         if (error != nullptr) {
-            *error = path.string() + ": " + message;
+            *error = PathText(path) + ": " + message;
         }
         return false;
     }

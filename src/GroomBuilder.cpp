@@ -1191,6 +1191,17 @@ bool BuildRigGuide(const GroomSource& source, std::uint32_t strand, std::span<co
     return true;
 }
 
+// Leaves out the points of a guide that lie on the one before: a segment of no length has no direction and no stiffness, and the
+// rod's twist solve divides by its length. The place of every other point stays. At least two points are left.
+void MergeCoincidentPoints(std::vector<Float3>& points)
+{
+    std::size_t kept = 1u;
+    for (std::size_t i = 1u; i < points.size(); ++i) {
+        if (Length(points[i] - points[kept - 1u]) > 0.0f) points[kept++] = points[i];
+    }
+    points.resize(std::min(points.size(), std::max<std::size_t>(kept, 2u)));
+}
+
 bool BuildGroomFromSource(const GroomSource& source,
                 const ScalpMesh* scalp,
                 const GroomBuildSettings& settings,
@@ -1250,8 +1261,95 @@ bool BuildGroomFromSource(const GroomSource& source,
     }
 
     // Rank.
-    const std::vector<std::uint32_t> order = RankStrands(roots, selectedGuides.empty() ? std::span<const std::uint8_t>(source.guideFlags)
+    std::vector<std::uint32_t> order = RankStrands(roots, selectedGuides.empty() ? std::span<const std::uint8_t>(source.guideFlags)
                                                                                        : std::span<const std::uint8_t>(selectedGuides)); // rank -> source strand
+    // A free tie's member guides are solved together in one block of HAIR_MAX_FREE_TIE_MEMBERS ranks: they are its flagged strands, or
+    // without any its first ones by rank. They take the first ranks, a block at a time, and its other strands the last, past the guides.
+    std::uint32_t freeFollowers = 0u; // strands of free ties that are no guides
+    std::uint32_t freeMembers = 0u;   // guides in free ties
+    std::uint32_t freeEnd = 0u;       // the rank after the last of them
+    if (rig && source.bundles.empty() && !source.strandTies.empty()) {
+        struct FreeTie {
+            std::vector<std::uint32_t> guides, followers; // in rank order
+            bool flagged = false;
+        };
+        std::vector<FreeTie> ties(source.ties.size());
+        std::vector<std::uint32_t> loose; // the strands of no free tie
+        const auto isFlagged = [&source](std::uint32_t strand) { return !source.guideFlags.empty() && source.guideFlags[strand] != 0u; };
+        const auto isFree = [&source](std::uint32_t strand) {
+            return source.strandTies[strand] >= 0 && source.ties[source.strandTies[strand]].attach == GroomTieAttach::Free;
+        };
+        for (const std::uint32_t strand : order) {
+            if (isFree(strand) && isFlagged(strand)) ties[source.strandTies[strand]].flagged = true;
+        }
+        for (const std::uint32_t strand : order) {
+            if (!isFree(strand)) {
+                loose.push_back(strand);
+                continue;
+            }
+            FreeTie& tie = ties[source.strandTies[strand]];
+            const bool guide = tie.flagged ? isFlagged(strand) : tie.guides.size() < HAIR_MAX_FREE_TIE_MEMBERS;
+            (guide ? tie.guides : tie.followers).push_back(strand);
+        }
+        std::vector<std::size_t> waiting; // the free ties not placed yet
+        for (std::size_t tie = 0; tie < ties.size(); ++tie) {
+            if (ties[tie].guides.size() > HAIR_MAX_FREE_TIE_MEMBERS) {
+                if (error != nullptr) {
+                    *error = "free tie " + std::to_string(tie) + " has " + std::to_string(ties[tie].guides.size()) + " flagged guides; the solver takes " +
+                        std::to_string(HAIR_MAX_FREE_TIE_MEMBERS);
+                }
+                return false;
+            }
+            if (!ties[tie].guides.empty()) waiting.push_back(tie);
+        }
+        order.clear();
+        std::size_t looseUsed = 0u;
+        while (!waiting.empty()) {
+            // Every waiting tie that still fits the block.
+            std::vector<std::size_t> block;
+            std::size_t room = HAIR_MAX_FREE_TIE_MEMBERS;
+            std::erase_if(waiting, [&](std::size_t tie) {
+                if (ties[tie].guides.size() > room) return false;
+                room -= ties[tie].guides.size();
+                block.push_back(tie);
+                return true;
+            });
+            std::vector<std::uint32_t> filler;
+            if (!waiting.empty()) {
+                // The next tie starts at the next block: loose strands fill this one, then more members of its own ties.
+                for (; room > 0u && looseUsed < loose.size(); --room) filler.push_back(loose[looseUsed++]);
+                for (const std::size_t tie : block) {
+                    std::vector<std::uint32_t>& followers = ties[tie].followers;
+                    const std::size_t count = std::min(room, followers.size());
+                    ties[tie].guides.insert(ties[tie].guides.end(), followers.begin(), followers.begin() + static_cast<std::ptrdiff_t>(count));
+                    followers.erase(followers.begin(), followers.begin() + static_cast<std::ptrdiff_t>(count));
+                    room -= count;
+                }
+                if (room > 0u) {
+                    // Nothing is left to fill it with: the next tie shares the block, the fullest ties' last guides made followers.
+                    block.push_back(waiting.front());
+                    waiting.erase(waiting.begin());
+                    for (std::size_t over = ties[block.back()].guides.size() - room; over > 0u; --over) {
+                        FreeTie& fullest = ties[*std::max_element(block.begin(), block.end(),
+                            [&ties](std::size_t a, std::size_t b) { return ties[a].guides.size() < ties[b].guides.size(); })];
+                        fullest.followers.insert(fullest.followers.begin(), fullest.guides.back());
+                        fullest.guides.pop_back();
+                    }
+                }
+            }
+            for (const std::size_t tie : block) {
+                order.insert(order.end(), ties[tie].guides.begin(), ties[tie].guides.end());
+                freeMembers += static_cast<std::uint32_t>(ties[tie].guides.size());
+            }
+            freeEnd = static_cast<std::uint32_t>(order.size());
+            order.insert(order.end(), filler.begin(), filler.end());
+        }
+        order.insert(order.end(), loose.begin() + static_cast<std::ptrdiff_t>(looseUsed), loose.end());
+        for (const FreeTie& tie : ties) {
+            order.insert(order.end(), tie.followers.begin(), tie.followers.end());
+            freeFollowers += static_cast<std::uint32_t>(tie.followers.size());
+        }
+    }
     std::vector<std::uint32_t> rankOf(strandCount);                                 // source strand -> rank
     for (std::uint32_t rank = 0; rank < strandCount; ++rank) {
         rankOf[order[rank]] = rank;
@@ -1282,10 +1380,12 @@ bool BuildGroomFromSource(const GroomSource& source,
     }
 
     // Guide-capable set and its levels.
-    const std::uint32_t guideCount = std::min(rig && !source.bundles.empty() ? flaggedCount : settings.maxGuideCount, strandCount);
+    const std::uint32_t guideCount = std::min(rig && !source.bundles.empty() ? flaggedCount : settings.maxGuideCount, strandCount - freeFollowers);
     groom.guideLevelOffsets.push_back(0u);
+    // Level 0 holds every free tie whole and guideLevelBase others besides, so the other hair has guides of its own at every level.
+    const std::uint64_t freeGuides = std::max<std::uint64_t>(freeMembers, freeEnd > settings.guideLevelBase ? freeEnd - settings.guideLevelBase : 0u);
     for (std::uint64_t end = settings.guideLevelBase; groom.guideLevelOffsets.back() < guideCount; end *= 4u) {
-        groom.guideLevelOffsets.push_back(static_cast<std::uint32_t>(std::min<std::uint64_t>(end, guideCount)));
+        groom.guideLevelOffsets.push_back(static_cast<std::uint32_t>(std::min<std::uint64_t>(freeGuides + end, guideCount)));
     }
     std::vector<Float3> guideRoots(guideCount);
     groom.guideStrandIndices.resize(guideCount);
@@ -1537,6 +1637,7 @@ bool BuildGroomFromSource(const GroomSource& source,
             guidePoints.resize(HairStrandPointCount(cluster.vertexLevel));
             for (std::size_t i = 0; i < guidePoints.size(); ++i) guidePoints[i] = DecodeHairPointPosition(cluster, groom.points[record.pointOffset + i]);
         }
+        MergeCoincidentPoints(guidePoints);
         if (rig && !BuildRigGuide(source, sourceStrands[strandIndex], bundleGuideStrands, guidePoints, groom, rank, error)) return false;
         groom.guidePointCounts[rank] = static_cast<std::uint32_t>(guidePoints.size());
         groom.guideRestPoints.insert(groom.guideRestPoints.end(), guidePoints.begin(), guidePoints.end());
@@ -1627,6 +1728,17 @@ bool BuildGroom(const GroomSource& source,
         ok = BuildGroomFromSource(source, scalp, settings, groom, error, built);
     }
     if (ok && settings.variation.Material()) ApplyGuideMaterialVariation(groom, built->sourceStrandIndices, settings.variation);
+    // A rig can ask for more than the solver takes (a free tie's members in one block of ranks): refused here, as when a file is loaded.
+    if (ok && (!groom.ties.empty() || !groom.bundles.empty())) {
+        if (std::string problem = ValidateBuiltGroom(groom); !problem.empty()) {
+            if (error != nullptr) *error = std::move(problem);
+            ok = false;
+        }
+    }
+    if (!ok) {
+        groom = {};
+        *built = {};
+    }
     return ok;
 }
 

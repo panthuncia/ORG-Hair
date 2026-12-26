@@ -1,5 +1,7 @@
 #include "ORGHair/GroomFile.h"
 
+#include "PathText.h"
+
 #include <cstring>
 #include <fstream>
 #include <vector>
@@ -115,7 +117,7 @@ bool SaveGroomFile(const std::filesystem::path& path, const BuiltGroom& groom, s
     file.flush();
     if (!file) {
         if (error != nullptr) {
-            *error = path.string() + ": cannot write file";
+            *error = PathText(path) + ": cannot write file";
         }
         return false;
     }
@@ -141,7 +143,7 @@ bool LoadGroomFile(const std::filesystem::path& path, BuiltGroom& groom, std::st
     }
     groom = {};
     if (error != nullptr) {
-        *error = path.string() + ": " + message;
+        *error = PathText(path) + ": " + message;
     }
     return false;
 }

@@ -42,6 +42,24 @@ namespace org::hair {
 #define HAIR_CONTACT_MOVE_UNIT 1.0e-8f
 #define HAIR_CONTACT_MOVE_LIMIT 0.001f
 
+// The segment listing's cells, along one axis: the cell of a floored coordinate, held to a range an int and the loops over a box
+// can take (a state that blew up is finite far beyond it; NaN takes the lowest cell), and whether a box spans more cells
+// than a segment may list. The spans are tested one by one first, as their product can wrap.
+#define HAIR_CONTACT_CELL_RANGE 1048576.0f
+#define HAIR_CONTACT_SEGMENT_CELLS 27
+HAIR_SHARED_INLINE int HairContactCellIndex(float floored)
+{
+    return floored > -HAIR_CONTACT_CELL_RANGE ? (floored < HAIR_CONTACT_CELL_RANGE ? (int)floored : (int)HAIR_CONTACT_CELL_RANGE) : -(int)HAIR_CONTACT_CELL_RANGE;
+}
+HAIR_SHARED_INLINE bool HairContactBoxTooLarge(int spanX, int spanY, int spanZ)
+{
+    if (spanX > HAIR_CONTACT_SEGMENT_CELLS || spanY > HAIR_CONTACT_SEGMENT_CELLS || spanZ > HAIR_CONTACT_SEGMENT_CELLS)
+    {
+        return true;
+    }
+    return spanX * spanY * spanZ > HAIR_CONTACT_SEGMENT_CELLS;
+}
+
 // A contact keeps the side it was found on while its segments are less than its contact distance through each other; further
 // they have passed through (an impact the frame-late force could not stop) and the contact is let go, as hair without contacts
 // would pass. (Kept through any depth, the contacts' moves grew with the depth and threw points off at 10-20 m/s.)

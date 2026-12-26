@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -1847,8 +1848,7 @@ namespace {
         std::string error;
         GroomBuildSettings build;
         build.maxVertexLevel = 6u;
-        BuildGroom(source, nullptr, build, t.groom, &error);
-        CHECK(error.empty());
+        if (!BuildGroom(source, nullptr, build, t.groom, &error)) throw std::runtime_error("the groom was not built: " + error);
         std::vector<Float3> fastBend;
         std::vector<float> fastStiffness;
         ApplyFastRest(t.groom, 1.0f, fastBend, fastStiffness);
@@ -2263,7 +2263,12 @@ int RunHairFastTests()
             return g_failures;
         }
         if (study == 5) {
-            TieStudy();
+            try {
+                TieStudy();
+            } catch (const std::runtime_error& e) { // MakeTieRig's
+                std::cerr << "  " << e.what() << "\n";
+                ++g_failures;
+            }
             return g_failures;
         }
         if (study == 6) {
@@ -2294,6 +2299,11 @@ int RunHairFastTests()
     TestDrape();
     TestRestFit();
     TestWind();
-    TestTies();
+    try {
+        TestTies();
+    } catch (const std::runtime_error& e) { // MakeTieRig's: nothing to run
+        std::cerr << "  " << e.what() << "\n";
+        ++g_failures;
+    }
     return g_failures;
 }

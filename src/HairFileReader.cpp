@@ -1,5 +1,7 @@
 #include "ORGHair/HairFileReader.h"
 
+#include "PathText.h"
+
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -69,6 +71,11 @@ namespace {
         if ((flags & kHasTransparency) != 0u && !takeArray(std::uint64_t{ pointCount } * 4u, "transparency", transparencyOffset)) return false;
         if ((flags & kHasColor) != 0u && !takeArray(std::uint64_t{ pointCount } * 12u, "colour", colorOffset)) return false;
 
+        // A strand has two points or more. Without a segments array nothing else holds the strand count to the file's size.
+        if (strandCount > pointCount / 2u) {
+            error = "segment counts do not add up to the header's point count";
+            return false;
+        }
         groom.strandPointOffsets.reserve(std::size_t{ strandCount } + 1u);
         groom.strandPointOffsets.push_back(0u);
         std::uint64_t pointTotal = 0u;
@@ -134,7 +141,7 @@ bool LoadHairFile(const std::filesystem::path& path, GroomSource& groom, std::st
     }
     groom = {};
     if (error != nullptr) {
-        *error = path.string() + ": " + message;
+        *error = PathText(path) + ": " + message;
     }
     return false;
 }

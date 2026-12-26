@@ -71,6 +71,19 @@ constexpr const char* kEpochOverlay = "overlay";
 
 std::uint32_t Groups(std::uint32_t threads) { return (threads + kThreadsPerGroup - 1u) / kThreadsPerGroup; }
 
+// A target the pass clears and then writes from compute, both in its Record: view 0 is the shader's, view 1 the clear's own (not
+// shader-visible). UnorderedAccessClear covers the clear alone, so the state the pass leaves names both: the next user waits for the
+// dispatches too. Record puts UavClearBarrier between the clear and the dispatches.
+org::DeclaredResourceUse DeclareClearedTarget(org::PassBuilder& builder, const std::shared_ptr<org::PixelBuffer>& target)
+{
+    const org::DeclaredResourceUse use = builder.UnorderedAccessClear(target);
+    builder.InternalTransition(target, org::ResourceState{
+        .access = rhi::ResourceAccessType::UnorderedAccess | rhi::ResourceAccessType::UnorderedAccessClear,
+        .layout = rhi::ResourceLayout::UnorderedAccess,
+        .sync = rhi::ResourceSyncState::ComputeShading | rhi::ResourceSyncState::ClearUnorderedAccessView });
+    return use;
+}
+
 // One warning per key for the life of the process: a missing service or interface is reported once, not every rebuild.
 void WarnOnce(const std::string& key, const std::string& message)
 {
@@ -153,6 +166,7 @@ public:
         m_defines.clear();
         m_found.clear();
         m_declaredNames.clear();
+        m_pipelines.Clear();
         bool complete = true;
         const auto add = [&](std::string_view id, bool isRequired) {
             const org::modules::ShaderInterface* found = m_host->interfaces ? m_host->interfaces->FindInterface(id) : nullptr;
@@ -194,20 +208,23 @@ public:
     }
 
     org::modules::ModulePipeline Compute(std::wstring path, std::wstring entry, std::string name,
-        std::vector<org::modules::PipelineShaderDefine> defines = {}) const
+        std::vector<org::modules::PipelineShaderDefine> defines = {})
     {
         if (!m_host->pipelines) return {};
         auto desc = org::modules::ComputePipeline(std::move(path), std::move(entry), std::move(name), std::move(defines));
         desc.defines.insert(desc.defines.end(), m_defines.begin(), m_defines.end());
-        return m_host->pipelines->DeclarePipeline(desc);
+        return m_pipelines.Add(m_host->pipelines->DeclarePipeline(desc));
     }
 
-    org::modules::ModulePipeline Graphics(org::modules::GraphicsPipelineDesc desc) const
+    org::modules::ModulePipeline Graphics(org::modules::GraphicsPipelineDesc desc)
     {
         if (!m_host->pipelines) return {};
         desc.defines.insert(desc.defines.end(), m_defines.begin(), m_defines.end());
-        return m_host->pipelines->DeclarePipeline(desc);
+        return m_pipelines.Add(m_host->pipelines->DeclarePipeline(desc));
     }
+
+    // For the pass's Revision: the builds of every pipeline declared since Begin.
+    void AppendRevision(std::vector<uint64_t>& out) const { m_pipelines.Append(out); }
 
     org::modules::ModuleCommandSignature Signature(const org::modules::CommandSignatureDesc& desc) const
     {
@@ -261,6 +278,7 @@ private:
     std::vector<org::modules::PipelineShaderDefine> m_defines;
     std::vector<std::pair<std::string, const org::modules::ShaderInterface*>> m_found;
     mutable std::vector<std::string> m_declaredNames;  // this pass's, so far
+    org::modules::PipelineRevisionSet m_pipelines;     // this pass's, so far
 };
 
 // What every hair pass is made with.
@@ -292,47 +310,6 @@ struct HairPassFrame {
     bool operator==(const HairPassFrame&) const = default;
 };
 
-void AppendPlanRevision(std::vector<uint64_t>& out, const HairFramePlan& plan)
-{
-    org::modules::AppendRevisionRows(out, plan.instances.data(), plan.instances.size());
-    org::modules::AppendRevision(out, plan.select);
-    org::modules::AppendRevision(out, plan.simulate);
-    org::modules::AppendRevision(out, plan.simulateGroups);
-    org::modules::AppendRevision(out, plan.fastGroups);
-    org::modules::AppendRevision(out, plan.fastLanesLog2); // step S17h
-    org::modules::AppendRevision(out, plan.mainLanesLog2); // step S18b
-    org::modules::AppendRevision(out, plan.gatherPoints); // step S18d
-    org::modules::AppendRevision(out, plan.restInline);
-    org::modules::AppendRevision(out, plan.team);
-    org::modules::AppendRevision(out, plan.teamCooperative);
-    org::modules::AppendRevision(out, plan.teamOrder); // step S16c
-    org::modules::AppendRevision(out, plan.split); // step S15a
-    org::modules::AppendRevision(out, plan.splitRounds);
-    org::modules::AppendRevision(out, plan.splitRows);
-    org::modules::AppendRevision(out, plan.rod);
-    org::modules::AppendRevision(out, plan.cosserat);
-    org::modules::AppendRevisionRows(out, plan.levelGroupFirst.data(), plan.levelGroupFirst.size());
-    org::modules::AppendRevision(out, plan.evaluateGroups);
-    org::modules::AppendRevision(out, plan.evaluatePgi); // step S14b
-    org::modules::AppendRevision(out, plan.rasterRows);
-    org::modules::AppendRevision(out, plan.debugView);
-    org::modules::AppendRevision(out, plan.renderPath);
-    org::modules::AppendRevision(out, plan.reactiveMask);
-    org::modules::AppendRevision(out, plan.rasterCulled);
-    org::modules::AppendRevision(out, plan.volumeVoxels);
-    org::modules::AppendRevision(out, plan.volumeRows);
-    org::modules::AppendRevision(out, plan.shadows);
-    org::modules::AppendRevision(out, plan.shadowEvaluateGroups);
-    org::modules::AppendRevision(out, plan.shadowRasterRows);
-    org::modules::AppendRevision(out, plan.probe);
-    org::modules::AppendRevision(out, plan.grid);
-    org::modules::AppendRevision(out, plan.gridGroupFirst);
-    org::modules::AppendRevision(out, plan.gridGroups);
-    org::modules::AppendRevision(out, plan.rootCheckCount);
-    org::modules::AppendRevisionRows(out, plan.meshFields.data(), plan.meshFields.size());
-    org::modules::AppendRevision(out, plan.colliderRows); // step S11d
-}
-
 // A hair pass declares the plugin's buffers, which appear with the first groom and whose visibility target is made
 // again at a new resolution. Until then it declares nothing of the plugin's and records nothing.
 template<class Derived, class Bindings>
@@ -344,23 +321,30 @@ public:
 
     bool DeclaredResourcesChanged() const override { return m_declared != m_runtime->GpuBuffers(); }
 
-    // What Record bakes in: the frame's plan. Everything else the shaders read from GPU memory.
-    void Revision(std::vector<uint64_t>& out) const
+    void TakeFrameValues(const org::UpdateExecutionContext& execution) override
     {
-        org::modules::AppendPipelineRevision(out, m_pipeline);
-        AppendPlanRevision(out, m_runtime->FramePlan());
+        const auto hairFrame = org::modules::ReadHostFrame<HairFrame>(execution.hostData);
+        m_outputWidth = hairFrame ? hairFrame->host.outputWidth : 0u;
+        m_outputHeight = hairFrame ? hairFrame->host.outputHeight : 0u;
     }
 
-    HairPassFrame Prepare(const Bindings& bindings, const org::PassPrepareContext& preparation) const
+    // What Record bakes in: the pipelines and HairPassFrame. Everything else the shaders read from GPU memory. The plan's
+    // revision stands for all of its fields.
+    void Revision(std::vector<uint64_t>& out) const
+    {
+        m_declarer.AppendRevision(out);
+        org::modules::AppendRevision(out, m_runtime->FramePlanRevision());
+        org::modules::AppendRevision(out, m_outputWidth);
+        org::modules::AppendRevision(out, m_outputHeight);
+    }
+
+    HairPassFrame Prepare(const Bindings& bindings, const org::PassPrepareContext&) const
     {
         HairPassFrame frame;
         if (!bindings.hasBuffers) return frame;
         frame.plan = m_runtime->FramePlan();
-        if (const auto hairFrame = org::modules::ReadHostFrame<HairFrame>(preparation.preparationData)) {
-            const HairHostFrame& host = hairFrame->host;
-            frame.outputWidth = host.outputWidth;
-            frame.outputHeight = host.outputHeight;
-        }
+        frame.outputWidth = m_outputWidth;
+        frame.outputHeight = m_outputHeight;
         return frame;
     }
 
@@ -404,7 +388,8 @@ protected:
     HairPassDeclarer m_declarer;
     bool m_opaqueVisibility = false;
     std::shared_ptr<const HairGpuBuffers> m_declared;
-    org::modules::ModulePipeline m_pipeline;
+    std::uint32_t m_outputWidth = 0u; // TakeFrameValues
+    std::uint32_t m_outputHeight = 0u;
 };
 
 struct HairRootCheckBindings {
@@ -426,7 +411,7 @@ public:
     {
         HairRootCheckBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairSceneInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairRootCheck.hlsl", L"HairRootCheckCS", "Hair.RootCheck");
         if (!interfaces) return Unavailable(std::move(bindings));
         // Read by name in the shader (hair.scene): the entities' transforms and the bone palettes.
@@ -502,7 +487,7 @@ public:
         HairSimulateBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairSceneInterface }, { kHairWindInterface });
         // (Step S17f: with HAIR_SIM_FAST_KERNEL, for the fast solver's own code in the shared body; hairSimulateBegin.hlsli.)
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairSimulate.hlsl", L"HairSimulateCS", "Hair.Simulate", { { L"HAIR_SIM_FAST_KERNEL", L"1" } });
         bindings.pipelineRod = m_declarer.Compute(
             L"HairShaders/hairSimulate.hlsl", L"HairSimulateRodCS", "Hair.SimulateRod");
@@ -711,7 +696,7 @@ public:
     {
         HairSimulateBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairSceneInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairGuideLevels.hlsl", L"HairGuideLevelCS", "Hair.GuideLevels");
         if (!interfaces) return Unavailable(std::move(bindings));
         // For the guides' root frames: the entities' transforms and the bone palettes.
@@ -783,7 +768,7 @@ public:
     {
         HairCollidersBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairSceneInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairColliders.hlsl", L"HairColliderStatesCS", "Hair.ColliderStates");
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairSceneInterface);
@@ -832,7 +817,7 @@ public:
         const auto entry = [this](const wchar_t* name, const char* label) {
             return m_declarer.Compute(L"HairShaders/hairMeshField.hlsl", name, label);
         };
-        bindings.skin = m_pipeline = entry(L"HairMeshSkinCS", "Hair.MeshSkin");
+        bindings.skin = entry(L"HairMeshSkinCS", "Hair.MeshSkin");
         bindings.clear = entry(L"HairMeshClearCS", "Hair.MeshClear");
         bindings.splat = entry(L"HairMeshSplatCS", "Hair.MeshSplat");
         bindings.seed = entry(L"HairMeshSeedCS", "Hair.MeshSeed");
@@ -965,7 +950,7 @@ public:
         HairContactBindings bindings{};
         m_declarer.Begin({});
         bindings.clear = m_declarer.Compute(L"HairShaders/hairContact.hlsl", L"HairContactClearCS", "Hair.ContactClear");
-        bindings.list = m_pipeline = m_declarer.Compute(L"HairShaders/hairContact.hlsl", L"HairContactListCS", "Hair.ContactList");
+        bindings.list = m_declarer.Compute(L"HairShaders/hairContact.hlsl", L"HairContactListCS", "Hair.ContactList");
         bindings.find = m_declarer.Compute(L"HairShaders/hairContact.hlsl", L"HairContactFindCS", "Hair.ContactFind");
         bindings.solve = m_declarer.Compute(L"HairShaders/hairContact.hlsl", L"HairContactSolveCS", "Hair.ContactSolve");
         if (const auto* buffers = DeclareBuffers()) {
@@ -1031,7 +1016,7 @@ public:
         // Stage 4 M1: each cell's transmittance (shielding).
         bindings.air = m_declarer.Compute(L"HairShaders/hairGrid.hlsl", L"HairGridAirCS", "Hair.GridAir");
         bindings.clear = m_declarer.Compute(L"HairShaders/hairGrid.hlsl", L"HairGridClearCS", "Hair.GridClear");
-        bindings.splat = m_pipeline = m_declarer.Compute(
+        bindings.splat = m_declarer.Compute(
             L"HairShaders/hairGrid.hlsl", L"HairGridSplatCS", "Hair.GridSplat");
         bindings.measure = m_declarer.Compute(L"HairShaders/hairGrid.hlsl", L"HairGridMeasureCS", "Hair.GridMeasure");
         // Stage 4 M2: the local air field.
@@ -1156,7 +1141,7 @@ public:
     {
         HairSelectBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairSceneInterface, kHairViewInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairSelectEvaluate.hlsl", L"HairSelectCS", "Hair.Select");
         if (!interfaces) return Unavailable(std::move(bindings));
         // A cluster's bounds follow its first strand's root, which the pass works out itself: the entities' transforms
@@ -1230,7 +1215,7 @@ public:
         // The shadow view's evaluation also takes the shadow caster interface.
         const bool interfaces = m_shadowView ? m_declarer.Begin({ kHairSceneInterface, kHairViewInterface, kHairShadowCasterInterface })
                                              : m_declarer.Begin({ kHairSceneInterface, kHairViewInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairSelectEvaluate.hlsl", L"HairEvaluateCS", "Hair.Evaluate");
         bindings.pipelinePgi = m_declarer.Compute(
             L"HairShaders/hairSelectEvaluate.hlsl", L"HairEvaluatePgiCS", "Hair.EvaluatePgi");
@@ -1321,7 +1306,7 @@ public:
     {
         HairShadowSelectBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairSceneInterface, kHairShadowCasterInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairShadow.hlsl", L"HairShadowSelectCS", "Hair.ShadowSelect");
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairSceneInterface);
@@ -1396,7 +1381,7 @@ public:
     {
         HairShadowRasterBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairShadowCasterInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairShadow.hlsl", L"HairShadowRasterCS", "Hair.ShadowRaster");
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairShadowCasterInterface);
@@ -1460,19 +1445,13 @@ class HairVoxelizePass final : public HairPass<HairVoxelizePass, HairVoxelizeBin
 public:
     using HairPass::HairPass;
 
-    void Revision(std::vector<uint64_t>& out) const
-    {
-        org::modules::AppendPipelineRevision(out, m_clearPipeline);
-        HairPass::Revision(out);
-    }
-
     HairVoxelizeBindings Declare(org::PassBuilder& builder)
     {
         HairVoxelizeBindings bindings{};
         m_declarer.Begin({});
-        bindings.clearPipeline = m_clearPipeline = m_declarer.Compute(
+        bindings.clearPipeline = m_declarer.Compute(
             L"HairShaders/hairVolume.hlsl", L"HairVolumeClearCS", "Hair.VolumeClear");
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairVolume.hlsl", L"HairVoxelizeCS", "Hair.Voxelize");
         if (const auto* buffers = DeclareBuffers()) {
             bindings.frameState = builder.ShaderResource(buffers->frameState).View();
@@ -1508,9 +1487,6 @@ public:
         org::modules::record::DispatchCompute(recording, bindings.pipeline, constants, (std::min)(groups, kRasterGroupsPerRow),
             (groups + kRasterGroupsPerRow - 1u) / kRasterGroupsPerRow);
     }
-
-private:
-    org::modules::ModulePipeline m_clearPipeline;
 };
 
 struct HairRasterBindings {
@@ -1570,22 +1546,15 @@ class HairClassifyPass final : public HairPass<HairClassifyPass, HairRasterBindi
 public:
     using HairPass::HairPass;
 
-    void Revision(std::vector<uint64_t>& out) const
-    {
-        org::modules::AppendPipelineRevision(out, m_argsPipeline);
-        org::modules::AppendPipelineRevision(out, m_initPipeline);
-        HairPass::Revision(out);
-    }
-
     HairRasterBindings Declare(org::PassBuilder& builder)
     {
         HairRasterBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairViewInterface });
-        bindings.classifyPipeline = m_pipeline = m_declarer.Compute(
+        bindings.classifyPipeline = m_declarer.Compute(
             L"HairShaders/hairRasterCulled.hlsl", L"HairClassifyCS", "Hair.Classify");
-        bindings.argsPipeline = m_argsPipeline = m_declarer.Compute(
+        bindings.argsPipeline = m_declarer.Compute(
             L"HairShaders/hairRasterCulled.hlsl", L"HairRasterArgsCS", "Hair.RasterArgs");
-        bindings.initPipeline = m_initPipeline = m_declarer.Compute(
+        bindings.initPipeline = m_declarer.Compute(
             L"HairShaders/hairRasterCulled.hlsl", L"HairOcclusionInitCS", "Hair.OcclusionInit");
         if (!interfaces) return Unavailable(std::move(bindings));
         // The opaque geometry of this frame, when the host has it: its depth is the high bits of each visibility key.
@@ -1625,10 +1594,6 @@ public:
         org::modules::record::DispatchCompute(recording, bindings.initPipeline, constants,
             (bindings.width + HAIR_RASTER_TILE_SIZE - 1u) / HAIR_RASTER_TILE_SIZE, (bindings.height + HAIR_RASTER_TILE_SIZE - 1u) / HAIR_RASTER_TILE_SIZE);
     }
-
-private:
-    org::modules::ModulePipeline m_argsPipeline;
-    org::modules::ModulePipeline m_initPipeline;
 };
 
 // Clears the hair visibility target and rasterizes the pool's segments into it against the frame's opaque visibility
@@ -1639,29 +1604,20 @@ class HairRasterPass final : public HairPass<HairRasterPass, HairRasterBindings>
 public:
     using HairPass::HairPass;
 
-    void Revision(std::vector<uint64_t>& out) const
-    {
-        org::modules::AppendPipelineRevision(out, m_itemsPipeline);
-        org::modules::AppendPipelineRevision(out, m_updatePipeline);
-        org::modules::AppendPipelineRevision(out, m_latePipeline);
-        org::modules::AppendPipelineRevision(out, m_hintPipeline);
-        HairPass::Revision(out);
-    }
-
     HairRasterBindings Declare(org::PassBuilder& builder)
     {
         HairRasterBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairViewInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairRaster.hlsl", L"HairRasterCS", "Hair.Raster");
         // The culled rasterizer's second half: the first pass over the items, the tile depths, the late pass.
-        bindings.itemsPipeline = m_itemsPipeline = m_declarer.Compute(
+        bindings.itemsPipeline = m_declarer.Compute(
             L"HairShaders/hairRasterCulled.hlsl", L"HairRasterItemsCS", "Hair.RasterItems");
-        bindings.updatePipeline = m_updatePipeline = m_declarer.Compute(
+        bindings.updatePipeline = m_declarer.Compute(
             L"HairShaders/hairRasterCulled.hlsl", L"HairOcclusionUpdateCS", "Hair.OcclusionUpdate");
-        bindings.latePipeline = m_latePipeline = m_declarer.Compute(
+        bindings.latePipeline = m_declarer.Compute(
             L"HairShaders/hairRasterCulled.hlsl", L"HairRasterLateCS", "Hair.RasterLate");
-        bindings.hintPipeline = m_hintPipeline = m_declarer.Compute(
+        bindings.hintPipeline = m_declarer.Compute(
             L"HairShaders/hairRasterCulled.hlsl", L"HairOcclusionHintCS", "Hair.OcclusionHint");
         bindings.signature = m_declarer.Signature(org::modules::RawDispatchCommandSignature());
         if (!interfaces) return Unavailable(std::move(bindings));
@@ -1674,27 +1630,26 @@ public:
             bindings.poolVertices = builder.ShaderResource(buffers->poolVertices).View();
             bindings.poolSegmentIds = builder.ShaderResource(buffers->poolSegmentIds).View();
             bindings.counters = builder.UnorderedAccess(buffers->counters).View();
-            // View 0 is the shader's, view 1 the clear's own (not shader-visible).
-            const auto visibility = builder.UnorderedAccessClear(buffers->visibility);
+            const auto visibility = DeclareClearedTarget(builder, buffers->visibility);
             bindings.visibility = visibility.View(0);
             bindings.visibilityClear = visibility.View(1);
-            const auto coverage = builder.UnorderedAccessClear(buffers->coverage);
+            const auto coverage = DeclareClearedTarget(builder, buffers->coverage);
             bindings.coverage = coverage.View(0);
             bindings.coverageClear = coverage.View(1);
             if (buffers->layer1 && buffers->layer2) {
-                const auto layer1 = builder.UnorderedAccessClear(buffers->layer1);
+                const auto layer1 = DeclareClearedTarget(builder, buffers->layer1);
                 bindings.layer1 = layer1.View(0);
                 bindings.layer1Clear = layer1.View(1);
-                const auto layer2 = builder.UnorderedAccessClear(buffers->layer2);
+                const auto layer2 = DeclareClearedTarget(builder, buffers->layer2);
                 bindings.layer2 = layer2.View(0);
                 bindings.layer2Clear = layer2.View(1);
                 // The marks of the vertices the shade pass has to light.
                 bindings.poolColors = builder.UnorderedAccess(buffers->poolColors).View();
-                const auto coverageFar = builder.UnorderedAccessClear(buffers->coverageFar);
+                const auto coverageFar = DeclareClearedTarget(builder, buffers->coverageFar);
                 bindings.coverageFar = coverageFar.View(0);
                 bindings.coverageFarClear = coverageFar.View(1);
                 bindings.occlusion = builder.UnorderedAccess(buffers->occlusion).View();
-                const auto occlusionCoarse = builder.UnorderedAccessClear(buffers->occlusionCoarse);
+                const auto occlusionCoarse = DeclareClearedTarget(builder, buffers->occlusionCoarse);
                 bindings.occlusionCoarse = occlusionCoarse.View(0);
                 bindings.occlusionCoarseClear = occlusionCoarse.View(1);
                 bindings.tileFlags = builder.UnorderedAccess(buffers->tileFlags).View();
@@ -1728,6 +1683,7 @@ public:
         }
         const std::uint32_t groups = Groups(frame.plan.rasterRows);
         if (frame.plan.instances.empty() || groups == 0u) return;
+        org::modules::record::UavClearBarrier(recording);
         if (layered && frame.plan.rasterCulled) {
             const auto culled = CulledRasterConstants(bindings, recording, false);
             const std::uint32_t tilesX = (bindings.width + HAIR_RASTER_TILE_SIZE - 1u) / HAIR_RASTER_TILE_SIZE;
@@ -1736,6 +1692,7 @@ public:
             recording.UavBarrier();
             // The tile depths are an atomic maximum over each tile's pixels.
             org::modules::record::ClearUavUint(recording, bindings.occlusionCoarse, bindings.occlusionCoarseClear, 0u);
+            org::modules::record::UavClearBarrier(recording);
             org::modules::record::DispatchCompute(recording, bindings.updatePipeline, culled, tilesX, tilesY);
             recording.UavBarrier();
             org::modules::record::DispatchCompute(recording, bindings.hintPipeline, culled, (tilesX + 7u) / 8u, (tilesY + 7u) / 8u);
@@ -1762,12 +1719,6 @@ public:
         org::modules::record::DispatchCompute(recording, bindings.pipeline, constants, (std::min)(groups, kRasterGroupsPerRow),
             (groups + kRasterGroupsPerRow - 1u) / kRasterGroupsPerRow);
     }
-
-private:
-    org::modules::ModulePipeline m_itemsPipeline;
-    org::modules::ModulePipeline m_updatePipeline;
-    org::modules::ModulePipeline m_latePipeline;
-    org::modules::ModulePipeline m_hintPipeline;
 };
 
 struct HairResolveBindings {
@@ -1801,7 +1752,7 @@ public:
     {
         HairResolveBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairViewInterface, kHairSurfaceWriteInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(kResolveShader, kResolveEntry, kResolvePipelineName);
+        bindings.pipeline = m_declarer.Compute(kResolveShader, kResolveEntry, kResolvePipelineName);
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairViewInterface);
         // What material evaluation writes for a pixel of the opaque visibility buffer, less the two payloads (the
@@ -1844,7 +1795,7 @@ public:
     {
         HairResolveBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairViewInterface, kHairSurfaceReadInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairResolve.hlsl", L"HairProbeCS", "Hair.Probe");
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairViewInterface);
@@ -1895,7 +1846,7 @@ public:
     {
         HairShadeListBindings bindings{};
         m_declarer.Begin({});
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairShadeList.hlsl", L"HairShadeListCS", "Hair.ShadeList");
         if (const auto* buffers = DeclareBuffers()) {
             bindings.frameState = builder.ShaderResource(buffers->frameState).View();
@@ -1955,17 +1906,27 @@ public:
 
     bool DeclaredResourcesChanged() const override { return m_declared != m_runtime->GpuBuffers(); }
 
+    void TakeFrameValues(const org::UpdateExecutionContext& execution) override
+    {
+        const auto hairFrame = org::modules::ReadHostFrame<HairFrame>(execution.hostData);
+        m_environment = hairFrame && hairFrame->host.imageBasedLighting;
+        m_punctualLights = hairFrame && hairFrame->host.punctualLights;
+    }
+
+    // What Record bakes in: the pipeline and HairShadeFrame, as HairPass::Revision.
     void Revision(std::vector<uint64_t>& out) const
     {
-        org::modules::AppendPipelineRevision(out, m_pipeline);
-        AppendPlanRevision(out, m_runtime->FramePlan());
+        m_declarer.AppendRevision(out);
+        org::modules::AppendRevision(out, m_runtime->FramePlanRevision());
+        org::modules::AppendRevision(out, m_environment);
+        org::modules::AppendRevision(out, m_punctualLights);
     }
 
     HairShadeBindings Declare(org::PassBuilder& builder)
     {
         HairShadeBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairViewInterface, kHairLightingInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairShade.hlsl", L"HairShadeCS", "Hair.Shade");
         if (!interfaces) {
             m_declared = m_runtime->GpuBuffers();
@@ -2006,16 +1967,13 @@ public:
         return bindings;
     }
 
-    HairShadeFrame Prepare(const HairShadeBindings& bindings, const org::PassPrepareContext& preparation) const
+    HairShadeFrame Prepare(const HairShadeBindings& bindings, const org::PassPrepareContext&) const
     {
         HairShadeFrame frame;
         if (!bindings.hasBuffers) return frame;
         frame.pass.plan = m_runtime->FramePlan();
-        if (const auto hairFrame = org::modules::ReadHostFrame<HairFrame>(preparation.preparationData)) {
-            const HairHostFrame& host = hairFrame->host;
-            frame.environment = host.imageBasedLighting;
-            frame.punctualLights = host.punctualLights;
-        }
+        frame.environment = m_environment;
+        frame.punctualLights = m_punctualLights;
         return frame;
     }
 
@@ -2051,7 +2009,8 @@ private:
     std::shared_ptr<const HairExtension::ShadowMap> m_shadowMap;
     HairPassDeclarer m_declarer;
     std::shared_ptr<const HairGpuBuffers> m_declared;
-    org::modules::ModulePipeline m_pipeline;
+    bool m_environment = false; // TakeFrameValues
+    bool m_punctualLights = false;
 };
 
 struct HairCompositeBindings {
@@ -2073,7 +2032,7 @@ public:
     {
         HairCompositeBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairViewInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Compute(
+        bindings.pipeline = m_declarer.Compute(
             L"HairShaders/hairComposite.hlsl", L"HairCompositeCS", "Hair.Composite");
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairViewInterface);
@@ -2095,7 +2054,7 @@ public:
             bindings.poolColors = builder.ShaderResource(buffers->poolColors).View();
             bindings.counters = builder.UnorderedAccess(buffers->counters).View();
             bindings.compositeInfo = builder.UnorderedAccess(buffers->compositeInfo).View();
-            const auto reactiveMask = builder.UnorderedAccessClear(buffers->reactiveMask);
+            const auto reactiveMask = DeclareClearedTarget(builder, buffers->reactiveMask);
             bindings.reactiveMask = reactiveMask.View(0);
             bindings.reactiveMaskClear = reactiveMask.View(1);
             bindings.width = buffers->visibilityWidth;
@@ -2130,6 +2089,8 @@ public:
         constants[13] = recording.Index(bindings.projectedDepth);
         constants[14] = recording.Index(bindings.coverageFar);
         constants[15] = recording.Index(bindings.occlusion);
+        // The graph's barrier before the pass waits into the clear, which this frame does not record: this one goes on to the dispatch.
+        org::modules::record::UavClearBarrier(recording);
         org::modules::record::DispatchCompute(recording, bindings.pipeline, constants, (bindings.width + 7u) / 8u, (bindings.height + 7u) / 8u);
     }
 };
@@ -2154,7 +2115,7 @@ public:
     {
         HairDebugOverlayBindings bindings{};
         const bool interfaces = m_declarer.Begin({ kHairViewInterface });
-        bindings.pipeline = m_pipeline = m_declarer.Graphics(PipelineDesc());
+        bindings.pipeline = m_declarer.Graphics(PipelineDesc());
         if (!interfaces) return Unavailable(std::move(bindings));
         m_declarer.Declare(builder, kHairViewInterface);
         if (const auto* buffers = DeclareBuffers()) {

@@ -349,12 +349,27 @@ namespace {
         }
     }
 
+    // The segment listing's cells (hairContact.hlsl): a position far out, not finite, or a box of any size gives loops that end.
+    void TestListingCells()
+    {
+        CHECK(HairContactCellIndex(-3.0f) == -3 && HairContactCellIndex(0.0f) == 0 && HairContactCellIndex(41.0f) == 41);
+        CHECK(!HairContactBoxTooLarge(1, 1, 1) && !HairContactBoxTooLarge(3, 3, 3) && !HairContactBoxTooLarge(27, 1, 1));
+        CHECK(HairContactBoxTooLarge(4, 3, 3) && HairContactBoxTooLarge(1, 28, 1));
+        const int top = HairContactCellIndex(1.0e30f), bottom = HairContactCellIndex(-1.0e30f);
+        CHECK(top < 0x7FFFFFFF && bottom == -top);
+        CHECK(HairContactCellIndex(std::nanf("")) == bottom);
+        // Spans whose 32-bit product is 0, and the widest box there is.
+        CHECK(HairContactBoxTooLarge(2048, 2048, 1024) && HairContactBoxTooLarge(65536, 65536, 1));
+        CHECK(HairContactBoxTooLarge(top - bottom + 1, top - bottom + 1, top - bottom + 1));
+    }
+
 } // namespace
 
 int RunHairContactTests()
 {
     g_failures = 0;
     if (const char* scale = std::getenv("HAIR_CONTACT_REACH")) g_reachScale = static_cast<float>(std::atof(scale));
+    TestListingCells();
     TestCrossing();
     TestOncePerFrame();
     TestFrictionHistory();

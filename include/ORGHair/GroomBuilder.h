@@ -31,7 +31,9 @@ struct GroomBuildSettings {
     float maxSegmentAngleRadians = 0.35f;
 
     // Guide-capable set: the first maxGuideCount ranks (clamped to the strand count). Level j ends at rank
-    // guideLevelBase * 4^j, so the levels hold base, 3 * base, 12 * base, ... guides.
+    // guideLevelBase * 4^j, so the levels hold base, 3 * base, 12 * base, ... guides. Of a free tie's strands only the flagged
+    // ones are guides (without flags its first HAIR_MAX_FREE_TIE_MEMBERS): the solver takes no more in one tie.
+    // They are all in level 0, on top of its base, and every level's end moves by their count.
     std::uint32_t maxGuideCount = 4096u;
     std::uint32_t guideLevelBase = 64u;
 

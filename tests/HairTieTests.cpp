@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -259,8 +260,7 @@ namespace {
     {
         TieGroom t;
         std::string error;
-        BuildGroom(source, nullptr, Build(), t.groom, &error);
-        if (!error.empty()) std::cerr << "  build: " << error << "\n";
+        if (!BuildGroom(source, nullptr, Build(), t.groom, &error)) throw std::runtime_error("the groom was not built: " + error);
         DefaultRest(t.groom);
         const std::vector<std::size_t> rows = GuideRestRows(t.groom);
         const RodCompliances c = RodCompliancesOf(t.groom.material);
@@ -571,6 +571,82 @@ namespace {
     // The free tie's formulations on a ponytail of continuous guides (no pins): coupled in every substep (what the simulate
     // pass does for a free tie's members in one wave), lagged a frame (a ring from the frame's start: what a tie with more
     // members than a wave would need), and none (the strands alone); the tie on the transform as the reference shape.
+    // A free tie's member guides fit one block of ranks at the default guide count: the flagged strands, or without flags its first ones;
+    // the hair outside the tie keeps its own guides.
+    void TestFreeTieGuides()
+    {
+        ProceduralGroomSettings settings = Ponytail(200u);
+        settings.tieAttach = GroomTieAttach::Free;
+        settings.pinScalp = false;
+        const GroomSource flagged = GeneratePonytail(settings);
+        GroomSource unflagged = flagged;
+        unflagged.guideFlags.clear();
+        GroomSource loose = flagged; // strands 100 .. 199 outside the tie
+        for (std::size_t strand = 100; strand < loose.strandTies.size(); ++strand) loose.strandTies[strand] = -1;
+        const GroomSource* sources[] = { &flagged, &unflagged, &loose };
+        const std::uint32_t expected[] = { 32u, 32u, 132u };
+        for (int i = 0; i < 3; ++i) {
+            BuiltGroom groom;
+            std::string error;
+            CHECK(BuildGroom(*sources[i], nullptr, Build(), groom, &error));
+            if (!error.empty()) std::cerr << "  free tie " << i << ": " << error << "\n";
+            CHECK(ValidateBuiltGroom(groom).empty());
+            CHECK(groom.GuideCount() == expected[i]);
+            std::uint32_t members = 0u;
+            for (std::size_t guide = 0; guide < groom.guideConstraints.size(); ++guide) {
+                if (groom.guideConstraints[guide].tie == HAIR_INVALID_INDEX) continue;
+                ++members;
+                CHECK(guide < HAIR_MAX_FREE_TIE_MEMBERS);
+            }
+            CHECK(members == 32u);
+        }
+    }
+
+    // Two free ties: each one's guides in one block of ranks whatever is there to fill the first block with, and level 0 has guides for the
+    // hair outside the ties.
+    void TestTwoFreeTies()
+    {
+        struct Case {
+            std::uint32_t guidesPerTie, tied, strands; // the first `tied` strands alternate between the ties
+            std::uint32_t members[2], guideCount;
+        };
+        const Case cases[] = {
+            { 32u, 200u, 400u, { 32u, 32u }, 264u },
+            { 20u, 200u, 400u, { 20u, 20u }, 240u }, // 12 loose strands fill the first block
+            { 20u, 200u, 200u, { 32u, 20u }, 52u },  // no loose ones: 12 more of the first tie's
+            { 20u, 40u, 40u, { 16u, 16u }, 32u },    // nothing: the ties share the block
+            { 12u, 100u, 100u, { 12u, 12u }, 24u },
+        };
+        for (const Case& c : cases) {
+            ProceduralGroomSettings settings = Ponytail(c.strands);
+            settings.tieAttach = GroomTieAttach::Free;
+            settings.pinScalp = false;
+            settings.guideCount = 2u * c.guidesPerTie;
+            GroomSource source = GeneratePonytail(settings);
+            source.ties.push_back(GroomTie(source.ties[0]));
+            for (std::uint32_t strand = 0; strand < c.strands; ++strand) source.strandTies[strand] = strand < c.tied ? static_cast<std::int32_t>(strand % 2u) : -1;
+            BuiltGroom groom;
+            std::string error;
+            CHECK(BuildGroom(source, nullptr, Build(), groom, &error));
+            if (!error.empty()) {
+                std::cerr << "  two free ties of " << c.guidesPerTie << ": " << error << "\n";
+                continue;
+            }
+            CHECK(groom.GuideCount() == c.guideCount);
+            std::uint32_t members[2] = {}, looseAtLevel0 = 0u;
+            for (std::uint32_t guide = 0; guide < groom.GuideCount(); ++guide) {
+                const std::uint32_t tie = groom.guideConstraints[guide].tie;
+                if (tie < 2u) {
+                    ++members[tie];
+                    CHECK(groom.guideBindings[guide].level == 0u);
+                }
+                else if (groom.guideBindings[guide].level == 0u) ++looseAtLevel0;
+            }
+            CHECK(members[0] == c.members[0] && members[1] == c.members[1]);
+            CHECK(looseAtLevel0 == (c.strands > c.tied ? 64u : 0u));
+        }
+    }
+
     void TestFreeTieFormulations()
     {
         ProceduralGroomSettings settings = Ponytail(200u);
@@ -674,13 +750,20 @@ namespace {
 int RunHairTieTests()
 {
     g_failures = 0;
-    TestPonytailBuild();
-    TestBraidBuild();
-    TestPonytailLocked();
-    TestTieRemoved();
-    TestSliding();
-    TestFreeTieFormulations();
-    TestBraidRun();
+    try {
+        TestPonytailBuild();
+        TestBraidBuild();
+        TestFreeTieGuides();
+        TestTwoFreeTies();
+        TestPonytailLocked();
+        TestTieRemoved();
+        TestSliding();
+        TestFreeTieFormulations();
+        TestBraidRun();
+    } catch (const std::runtime_error& e) { // MakeTieGroom's: nothing to run
+        std::cerr << "  " << e.what() << "\n";
+        ++g_failures;
+    }
     std::cout << "tie tests: " << g_failures << " failed checks\n";
     return g_failures;
 }

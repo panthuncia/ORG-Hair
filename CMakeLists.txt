@@ -78,6 +78,7 @@ add_library(HairCore STATIC
     src/HairRod.cpp
     src/HairFastRest.cpp
     src/HairRodInverse.cpp
+    src/PathText.h
     src/ProceduralGroom.cpp)
 add_library(ORGHair::HairCore ALIAS HairCore)
 target_compile_features(HairCore PUBLIC cxx_std_20)

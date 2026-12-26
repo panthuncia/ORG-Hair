@@ -1,5 +1,7 @@
 #include "ORGHair/GroomRig.h"
 
+#include "PathText.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -193,7 +195,7 @@ bool LoadGroomRigFile(const std::filesystem::path& path, GroomSource& source, st
 {
     std::ifstream file(path);
     if (!file) {
-        if (error) *error = path.string() + ": cannot open the rig";
+        if (error) *error = PathText(path) + ": cannot open the rig";
         return false;
     }
     std::stringstream text;

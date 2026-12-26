@@ -43,9 +43,8 @@
 
 #include "HairShaders/hairContact.hlsli"
 
-// The most cells a segment is listed in (a box over more is listed in its middle's cell alone, and counted), and the most
-// nodes a segment visits in one cell's list (the rest of the list is cut, and counted).
-#define HAIR_CONTACT_SEGMENT_CELLS 27u
+// The most nodes a segment visits in one cell's list (the rest of the list is cut, and counted). A segment's box over
+// HAIR_CONTACT_SEGMENT_CELLS cells is listed in its middle's cell alone, and counted.
 #define HAIR_CONTACT_CELL_VISITS 64u
 
 struct HairContactSlot
@@ -180,20 +179,26 @@ float3 HairContactVelocity(HairGuidePoint p)
     return p.solverSeconds > 0.0f ? (p.position - p.solverPrevious) / p.solverSeconds : float3(0.0f, 0.0f, 0.0f);
 }
 
+int3 HairContactCellOf(float3 position, float cell)
+{
+    const float3 floored = floor(position / cell);
+    return int3(HairContactCellIndex(floored.x), HairContactCellIndex(floored.y), HairContactCellIndex(floored.z));
+}
+
 // A segment's box in cells: grown by its lock radius and the find margin, and by its points' travel in the frame.
 void HairContactCells(StructuredBuffer<HairGuidePoint> guidePoints, HairContactGuide g, uint k, float radius, float seconds, float cell, out int3 low, out int3 high)
 {
     const HairGuidePoint p0 = guidePoints[g.base + k];
     const HairGuidePoint p1 = guidePoints[g.base + k + 1u];
     const float grow = radius * (1.0f + HAIR_CONTACT_FIND_SHARE) + max(length(HairContactVelocity(p0)), length(HairContactVelocity(p1))) * seconds;
-    low = (int3)floor((min(p0.position, p1.position) - grow) / cell);
-    high = (int3)floor((max(p0.position, p1.position) + grow) / cell);
+    low = HairContactCellOf(min(p0.position, p1.position) - grow, cell);
+    high = HairContactCellOf(max(p0.position, p1.position) + grow, cell);
 }
 
 bool HairContactTooManyCells(int3 low, int3 high)
 {
     const int3 span = high - low + 1;
-    return (uint)(span.x * span.y * span.z) > HAIR_CONTACT_SEGMENT_CELLS;
+    return HairContactBoxTooLarge(span.x, span.y, span.z);
 }
 
 [shader("compute")]
@@ -264,7 +269,7 @@ void HairContactListCS(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupInd
         HairContactCells(guidePoints, g, k, radius, seconds, cell, low, high);
         if (HairContactTooManyCells(low, high))
         {
-            const int3 middle = (int3)floor(0.5f * (guidePoints[g.base + k].position + guidePoints[g.base + k + 1u].position) / cell);
+            const int3 middle = HairContactCellOf(0.5f * (guidePoints[g.base + k].position + guidePoints[g.base + k + 1u].position), cell);
             low = middle;
             high = middle;
             ++dropped;

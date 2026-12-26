@@ -2392,7 +2392,34 @@ void HairSimulate(uint3 groupId, uint groupIndex, uint solver)
     // Step S18b: and back (every lane alike, so the frame's end below reads them without a barrier).
     if (substepCount != 0u)
     {
-        HAIR_CHAIN_FLUSH();
+        // A guide whose state is no longer finite starts again at rest on its rest pose, as a rod's does (hairSimulateEnd.hlsli). Decided
+        // here: every lane of the guide reads the same positions, which none writes any more, and none stores a position that is not finite.
+        bool chainFinite = true;
+        for (pointIndex = 0u; pointIndex < pointCount; ++pointIndex)
+        {
+            const float3 position = HAIR_POS(pointIndex);
+            chainFinite = chainFinite && all(position == position) && all(abs(position) < 1.0e30f);
+        }
+        [branch] if (chainFinite)
+        {
+            HAIR_CHAIN_FLUSH();
+        }
+        else
+        {
+            for (pointIndex = 0u; pointIndex < pointCount; ++pointIndex)
+            {
+                const float3 rigid = guidePoints[base + pointIndex].rigid;
+                guidePoints[base + pointIndex].position = rigid;
+                guidePoints[base + pointIndex].solverPrevious = rigid;
+                guidePoints[base + pointIndex].solverSeconds = 0.0f;
+            }
+            slide = 0.0f;
+            const bool lead = HAIR_LANE_LEAD;
+            if (lead)
+            {
+                InterlockedAdd(metrics[instanceIndex * HAIR_SIM_METRIC_COUNT + HAIR_SIM_METRIC_NONFINITE_RESETS], 1u);
+            }
+        }
     }
 #endif
 #define HAIR_SIM_LANES_END 1 // (step S17h: the fast kernel's lanes a guide; not the team kernel's copy)

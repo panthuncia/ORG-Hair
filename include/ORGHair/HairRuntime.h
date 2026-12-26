@@ -383,6 +383,7 @@ struct HairSimSettings {
     std::uint32_t teamResidentGroups = 0u;
     // Step S17h: lanes a guide in the fast solver's kernel (1, 2, 4, 8, 16; docs/hair.md, "The fast solver"): the guide's lanes share its
     // per-point work. 0 (auto): the lanes the fullest fast row leaves idle (64 / its guides, up to 16). ORGHAIR_FAST_LANES.
+    // Either way no more than leave a free tie's member guides in one wave, unless the longest guide needs them.
     std::uint32_t fastLanes = 0u;
     // Step S15a (dispatch "split"): the most rounds of part kernels (solves, tail) the CPU records; the parts a guide has left after them
     // run in one kernel (HairSimulateSplitFinishCS). ORGHAIR_SPLIT_ROUNDS sets it at start.
@@ -1395,7 +1396,8 @@ struct HairInstanceDispatch {
     bool operator==(const HairInstanceDispatch&) const = default;
 };
 
-// What the hair passes record for a frame, decided by UpdateFrame.
+// What the hair passes record for a frame, decided by UpdateFrame. Every field is part of the passes' revisions
+// (HairRuntime::FramePlanRevision): a value no pass records, or one that changes every frame, does not belong here.
 struct HairFramePlan {
     std::vector<HairInstanceDispatch> instances; // one per instance whose entity the frame draws
     bool select = false;               // run the select pass (false while the LOD is frozen on a valid selection)
@@ -1450,7 +1452,6 @@ struct HairFramePlan {
     HairRenderPath renderPath = HairRenderPath::Surface;
     bool reactiveMask = false; // the layered path's composite writes the upscaler's reactive mask
     bool rasterCulled = false; // the layered path is drawn by the culled rasterizer (its targets exist)
-    float rasterWidthPixels = 0.0f; // the widest strand of a groom in view, on screen at the groom's middle (the Auto rule's)
     // The density volumes: the voxels the frame's volumes use (0: none are built, and the voxelize pass records
     // nothing) and the rows of the volume buffer the frame uploaded.
     std::uint32_t volumeVoxels = 0u;
@@ -1676,6 +1677,8 @@ public:
     void UpdateFrame(const HairFrameInputs& inputs, const HairUpload& upload);
     // What the last UpdateFrame decided.
     HairFramePlan FramePlan() const;
+    // Changes whenever FramePlan() does, in any field: what a pass's Revision takes for the plan.
+    std::uint64_t FramePlanRevision() const;
     // For the debug overlay's pass, which can name the frame's presentation colour. True once per CaptureDebugView,
     // with its path; the pass answers with ReadDebugCapture and the texture, or null when it has none.
     bool TakeDebugCaptureRequest(std::string& path);
